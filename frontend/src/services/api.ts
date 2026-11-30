@@ -4,6 +4,17 @@ let rawBase = (import.meta.env.VITE_API_BASE_URL || '').trim();
 if (rawBase && !rawBase.startsWith('http://') && !rawBase.startsWith('https://')) {
   rawBase = `https://${rawBase}`;
 }
+if (rawBase) {
+  try {
+    const parsed = new URL(rawBase);
+    if (!parsed.hostname.includes('.') && parsed.hostname !== 'localhost') {
+      parsed.hostname = `${parsed.hostname}.onrender.com`;
+      rawBase = parsed.toString();
+    }
+  } catch {
+    // Keep rawBase as-is if URL parsing fails
+  }
+}
 if (rawBase.endsWith('/')) {
   rawBase = rawBase.slice(0, -1);
 }

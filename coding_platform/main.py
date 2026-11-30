@@ -85,6 +85,21 @@ class SubmitCodePayload(BaseModel):
     proctoring_events: List[Dict[str, Any]] = []
 
 
+@app.get("/")
+def root():
+    return {
+        "service": "VANI Standalone Coding Platform",
+        "status": "running",
+        "endpoints": {
+            "health": "/api/health",
+            "questions": "/api/questions",
+            "docs": "/docs",
+            "mcp": "/mcp",
+            "workspace": "/workspace/{challenge_token}",
+        },
+    }
+
+
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "service": "coding_platform", "mcp_endpoint": "/mcp"}

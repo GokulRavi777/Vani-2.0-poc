@@ -59,7 +59,4 @@ services:
         destination: /index.html
     envVars:
       - key: VITE_API_BASE_URL
-        fromService:
-          type: web
-          name: vani-backend-agent
-          property: host
+        sync: false # Set to your deployed backend URL, e.g. https://vani-backend-agent-xxxx.onrender.com
