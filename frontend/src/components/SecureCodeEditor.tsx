@@ -38,12 +38,6 @@ export const SecureCodeEditor: React.FC<SecureCodeEditorProps> = ({
   const [secondsRemaining, setSecondsRemaining] = useState<number>(300);
   const editorRef = useRef<any>(null);
 
-  useEffect(() => {
-    setCode(challenge.starter_code || '');
-    setRunResult(null);
-    setSecondsRemaining(300);
-  }, [questionId, challenge.starter_code]);
-
   // 5-minute coding countdown display
   useEffect(() => {
     const interval = setInterval(() => {

@@ -93,14 +93,26 @@ def _select_or_store_question(
         db.refresh(row)
         return row
 
-    query = db.query(CodingQuestion)
-    if skill:
-        skill_matches = query.filter(CodingQuestion.skill.ilike(f"%{skill}%")).all()
-    else:
-        skill_matches = query.all()
+    # Skill-aware selection:
+    # - Coding skills (Python, Java, JavaScript, React) match skill-specific problems first.
+    # - Non-coding skills (e.g., Docker, SQL) fall back to beginner-to-medium DSA problems
+    #   where the candidate can choose any supported language (python, js, java, cpp, c).
+    skill_norm = (skill or "").strip().lower()
+    skill_alias = "javascript" if "react" in skill_norm else skill_norm
+
+    skill_matches = []
+    if skill_alias:
+        skill_matches = db.query(CodingQuestion).filter(
+            CodingQuestion.skill.ilike(f"%{skill_alias}%")
+        ).all()
 
     if not skill_matches:
-        skill_matches = db.query(CodingQuestion).all()
+        # Non-coding skill (e.g. Docker) -> beginner-to-medium DSA fallback
+        dsa_matches = db.query(CodingQuestion).filter(
+            CodingQuestion.skill.ilike("DSA"),
+            CodingQuestion.difficulty.in_(["easy", "medium"]),
+        ).all()
+        skill_matches = dsa_matches or db.query(CodingQuestion).all()
 
     if sub_skill:
         sub_matches = [q for q in skill_matches if q.sub_skill and sub_skill.lower() in q.sub_skill.lower()]

@@ -109,6 +109,114 @@ SEED_QUESTIONS = [
         "memory_limit_mb": 256,
         "source": "bank",
     },
+    {
+        "id": "cq_js_debounce_count",
+        "skill": "JavaScript",
+        "sub_skill": "JavaScript Core",
+        "difficulty": "easy",
+        "title": "Flatten Nested Array (One Level)",
+        "problem_statement": (
+            "Given a list of integers `nums` and an integer `k`, return the sum of the first `k` elements "
+            "or the sum of all elements if `k` exceeds the list length."
+        ),
+        "language": "javascript",
+        "function_name": "sumFirstK",
+        "starter_code": "function sumFirstK(nums, k) {\n  // Write your solution here\n}\n",
+        "sample_tests": [
+            {"args": [[10, 20, 30, 40], 2], "expected": 30, "description": "First 2 elements"},
+            {"args": [[5, 5], 5], "expected": 10, "description": "k exceeds length"},
+        ],
+        "hidden_tests": [
+            {"args": [[1, 2, 3], 0], "expected": 0},
+            {"args": [[-2, 7, 3], 3], "expected": 8},
+        ],
+        "time_limit_seconds": 5.0,
+        "memory_limit_mb": 128,
+        "source": "bank",
+    },
+    {
+        "id": "cq_java_max_profit",
+        "skill": "Java",
+        "sub_skill": "Java Core",
+        "difficulty": "easy",
+        "title": "Best Time to Buy and Sell Stock",
+        "problem_statement": (
+            "Given an array `prices` where `prices[i]` is the stock price on day `i`, return the maximum "
+            "profit you can achieve from one buy and one later sell. Return 0 if no profit is possible."
+        ),
+        "language": "java",
+        "function_name": "maxProfit",
+        "starter_code": (
+            "import java.util.*;\n\n"
+            "class Solution {\n"
+            "    public static int maxProfit(int[] prices) {\n"
+            "        // Write your solution here\n"
+            "        return 0;\n"
+            "    }\n"
+            "}\n"
+        ),
+        "sample_tests": [
+            {"args": [[7, 1, 5, 3, 6, 4]], "expected": 5, "description": "Buy at 1, sell at 6"},
+            {"args": [[7, 6, 4, 3, 1]], "expected": 0, "description": "Decreasing prices"},
+        ],
+        "hidden_tests": [
+            {"args": [[2, 4, 1]], "expected": 2},
+            {"args": [[1]], "expected": 0},
+        ],
+        "time_limit_seconds": 5.0,
+        "memory_limit_mb": 256,
+        "source": "bank",
+    },
+    {
+        "id": "cq_dsa_binary_search",
+        "skill": "DSA",
+        "sub_skill": "Searching",
+        "difficulty": "easy",
+        "title": "Binary Search in Sorted Array",
+        "problem_statement": (
+            "Given a sorted list of unique integers `nums` and an integer `target`, return the 0-based index "
+            "of `target` if it exists, otherwise return `-1`. Aim for O(log n) time complexity."
+        ),
+        "language": "python",
+        "function_name": "binary_search",
+        "starter_code": "def binary_search(nums, target):\n    # Write your solution here\n    pass\n",
+        "sample_tests": [
+            {"args": [[-1, 0, 3, 5, 9, 12], 9], "expected": 4, "description": "Target present"},
+            {"args": [[-1, 0, 3, 5, 9, 12], 2], "expected": -1, "description": "Target absent"},
+        ],
+        "hidden_tests": [
+            {"args": [[5], 5], "expected": 0},
+            {"args": [[1, 3, 5, 7], 1], "expected": 0},
+        ],
+        "time_limit_seconds": 5.0,
+        "memory_limit_mb": 128,
+        "source": "bank",
+    },
+    {
+        "id": "cq_dsa_max_subarray",
+        "skill": "DSA",
+        "sub_skill": "Arrays & Dynamic Programming",
+        "difficulty": "medium",
+        "title": "Maximum Subarray Sum (Kadane's Algorithm)",
+        "problem_statement": (
+            "Given a non-empty integer array `nums`, find the contiguous subarray with the largest sum "
+            "and return its sum."
+        ),
+        "language": "python",
+        "function_name": "max_subarray",
+        "starter_code": "def max_subarray(nums):\n    # Write your solution here\n    pass\n",
+        "sample_tests": [
+            {"args": [[-2, 1, -3, 4, -1, 2, 1, -5, 4]], "expected": 6, "description": "Subarray [4,-1,2,1]"},
+            {"args": [[1]], "expected": 1, "description": "Single element"},
+        ],
+        "hidden_tests": [
+            {"args": [[5, 4, -1, 7, 8]], "expected": 23},
+            {"args": [[-5, -2, -9]], "expected": -2},
+        ],
+        "time_limit_seconds": 5.0,
+        "memory_limit_mb": 128,
+        "source": "bank",
+    },
 ]
 
 

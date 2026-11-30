@@ -6,8 +6,7 @@ import {
 import { assessmentService } from '../services/api';
 import { StartSessionCredentials } from '../types';
 import {
-  Mic, MicOff, PhoneOff, Bot, Radio, Wifi, Volume2, VolumeX,
-  User, Sparkles, Clock, AlertCircle, ShieldAlert
+  Mic, MicOff, PhoneOff, Volume2, VolumeX, User, Sparkles, Clock
 } from 'lucide-react';
 import { SecureCodeEditor, CodingChallengePayload } from '../components/SecureCodeEditor';
 
@@ -153,7 +152,7 @@ export const InterviewPage: React.FC = () => {
             setCodingChallenge(null);
           }
         }
-      } catch (e) {
+      } catch {
         // Non-JSON data or raw bytes
       }
     });
@@ -244,7 +243,7 @@ export const InterviewPage: React.FC = () => {
             },
           });
         }
-      } catch (e) {
+      } catch {
         // Transient network error
       }
     }, 2500);
@@ -406,6 +405,7 @@ export const InterviewPage: React.FC = () => {
                 />
               ) : (
                 <SecureCodeEditor
+                  key={codingChallenge.questionId}
                   sessionId={sessionId}
                   questionId={codingChallenge.questionId}
                   challenge={codingChallenge.payload}

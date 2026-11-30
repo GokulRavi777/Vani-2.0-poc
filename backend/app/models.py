@@ -3,7 +3,6 @@ SQLAlchemy ORM models for VANI 2.0 Candidate Portal and Assessment Tracking.
 """
 
 from datetime import datetime
-import json
 from sqlalchemy import Boolean, Column, String, Integer, Float, DateTime, Text, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import relationship
 from backend.app.database import Base

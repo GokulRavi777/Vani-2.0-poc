@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { assessmentService } from '../services/api';
 import {
-  Mic, Volume2, CheckCircle2, AlertTriangle, ArrowRight, ShieldCheck,
+  Mic, Volume2, CheckCircle2, ArrowRight, ShieldCheck,
   Headphones, Radio
 } from 'lucide-react';
 

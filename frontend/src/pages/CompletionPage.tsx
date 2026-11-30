@@ -3,8 +3,7 @@ import { useParams, useLocation, useNavigate } from 'react-router-dom';
 import { assessmentService } from '../services/api';
 import { AssessmentResult } from '../types';
 import {
-  CheckCircle2, XCircle, AlertTriangle, ArrowRight, Clock, Award,
-  HelpCircle, RefreshCw, Bot
+  CheckCircle2, XCircle, AlertTriangle, Award, RefreshCw
 } from 'lucide-react';
 
 export const CompletionPage: React.FC = () => {
@@ -13,7 +12,6 @@ export const CompletionPage: React.FC = () => {
   const navigate = useNavigate();
 
   const [result, setResult] = useState<AssessmentResult | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
 
   const initialOutcome = location.state?.outcome;
 
@@ -25,8 +23,6 @@ export const CompletionPage: React.FC = () => {
         setResult(data);
       } catch (err) {
         console.error('Error retrieving assessment results:', err);
-      } finally {
-        setLoading(false);
       }
     };
     fetchResults();
@@ -36,7 +32,6 @@ export const CompletionPage: React.FC = () => {
 
   const isSuccess = outcome === 'COMPLETED';
   const isVoluntaryTerm = outcome === 'TERMINATED_BY_CANDIDATE';
-  const isGuardrailTerm = outcome === 'TERMINATED_BY_GUARDRAIL';
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col justify-center items-center p-6">

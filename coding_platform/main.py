@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 from coding_platform.database import Base, SessionLocal, engine, get_db
 from coding_platform.mcp_server import mcp
 from coding_platform.models import CodingQuestion, CodingSession
-from coding_platform.sandbox import run_python_tests
+from coding_platform.sandbox import SUPPORTED_LANGUAGES, generate_starter_code, normalize_language, run_code_tests
 from coding_platform.seed import seed_coding_questions
 from coding_platform.workspace_ui import render_workspace_html
 
@@ -76,10 +76,12 @@ class CreateQuestionRequest(BaseModel):
 
 class RunCodePayload(BaseModel):
     code: str
+    language: Optional[str] = None
 
 
 class SubmitCodePayload(BaseModel):
     code: str
+    language: Optional[str] = None
     proctoring_events: List[Dict[str, Any]] = []
 
 
@@ -162,15 +164,31 @@ def get_workspace_data(challenge_token: str, db: Session = Depends(get_db)):
     q = sess.question
     # Only return sample_tests; hidden_tests remain strictly server-side
     sample_tests = json.loads(q.sample_tests_json or "[]")
+    default_lang = normalize_language(q.language)
+    starter_codes = {
+        lang: generate_starter_code(
+            language=lang,
+            function_name=q.function_name,
+            sample_tests=sample_tests,
+            python_starter=q.starter_code if default_lang == "python" else None,
+        )
+        for lang in SUPPORTED_LANGUAGES
+    }
+    if default_lang in starter_codes and q.starter_code:
+        starter_codes[default_lang] = q.starter_code
+
     return {
         "challenge_token": sess.challenge_token,
         "status": sess.status,
         "question_id": q.id,
+        "skill": q.skill,
         "title": q.title,
         "problem_statement": q.problem_statement,
-        "language": q.language,
+        "language": default_lang,
+        "supported_languages": SUPPORTED_LANGUAGES,
+        "starter_codes": starter_codes,
         "function_name": q.function_name,
-        "starter_code": q.starter_code,
+        "starter_code": starter_codes[default_lang],
         "sample_tests": sample_tests,
         "time_limit_seconds": q.time_limit_seconds,
         "memory_limit_mb": q.memory_limit_mb,
@@ -187,9 +205,11 @@ def run_sample_tests(challenge_token: str, req: RunCodePayload, db: Session = De
         raise HTTPException(status_code=400, detail="Coding session has expired.")
 
     q = sess.question
+    lang = normalize_language(req.language or q.language)
     sample_tests = json.loads(q.sample_tests_json or "[]")
-    return run_python_tests(
+    return run_code_tests(
         code=req.code,
+        language=lang,
         function_name=q.function_name,
         test_cases=sample_tests,
         timeout_seconds=q.time_limit_seconds,
@@ -206,18 +226,21 @@ def submit_solution(challenge_token: str, req: SubmitCodePayload, db: Session = 
         raise HTTPException(status_code=400, detail="Coding session has expired.")
 
     q = sess.question
+    lang = normalize_language(req.language or q.language)
     sample_tests = json.loads(q.sample_tests_json or "[]")
     hidden_tests = json.loads(q.hidden_tests_json or "[]")
 
-    sample_res = run_python_tests(
+    sample_res = run_code_tests(
         code=req.code,
+        language=lang,
         function_name=q.function_name,
         test_cases=sample_tests,
         timeout_seconds=q.time_limit_seconds,
         memory_limit_mb=q.memory_limit_mb,
     )
-    hidden_res = run_python_tests(
+    hidden_res = run_code_tests(
         code=req.code,
+        language=lang,
         function_name=q.function_name,
         test_cases=hidden_tests,
         timeout_seconds=q.time_limit_seconds,

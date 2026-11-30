@@ -18,7 +18,13 @@ def render_workspace_html(challenge_token: str) -> str:
   <!-- Top Bar -->
   <header class="px-5 py-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-4">
     <div class="flex items-center gap-3">
-      <span class="px-2.5 py-1 rounded bg-indigo-600/20 border border-indigo-500/40 text-indigo-300 text-xs font-semibold uppercase" id="langBadge">python</span>
+      <select id="langSelect" class="px-2.5 py-1 rounded bg-indigo-600/20 border border-indigo-500/40 text-indigo-200 text-xs font-semibold uppercase focus:outline-none cursor-pointer">
+        <option value="python" class="bg-slate-900 text-slate-100">Python</option>
+        <option value="javascript" class="bg-slate-900 text-slate-100">JavaScript</option>
+        <option value="java" class="bg-slate-900 text-slate-100">Java</option>
+        <option value="cpp" class="bg-slate-900 text-slate-100">C++</option>
+        <option value="c" class="bg-slate-900 text-slate-100">C</option>
+      </select>
       <h1 class="text-sm font-bold text-white" id="problemTitle">Loading challenge...</h1>
       <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[11px]" id="limitsBadge">5s | 128MB</span>
     </div>
@@ -76,8 +82,12 @@ def render_workspace_html(challenge_token: str) -> str:
   <script>
     const TOKEN = {repr(challenge_token)};
     let editorInstance = null;
+    let monacoRef = null;
     let proctoringEvents = [];
     let secondsRemaining = 300;
+    let currentLanguage = 'python';
+    let starterCodes = {{}};
+    let codeByLang = {{}};
 
     function logProctor(type, msg) {{
       proctoringEvents.push({{ type, timestamp: new Date().toISOString() }});
@@ -156,7 +166,13 @@ def render_workspace_html(challenge_token: str) -> str:
       }}
       const data = await res.json();
       document.getElementById('problemTitle').textContent = data.title;
-      document.getElementById('langBadge').textContent = data.language || 'python';
+      currentLanguage = (data.language || 'python').toLowerCase();
+      starterCodes = data.starter_codes || {{ [currentLanguage]: data.starter_code || '' }};
+      codeByLang[currentLanguage] = starterCodes[currentLanguage] || data.starter_code || '';
+      const langSelect = document.getElementById('langSelect');
+      if (langSelect) {{
+        langSelect.value = currentLanguage;
+      }}
       document.getElementById('limitsBadge').textContent = `${{data.time_limit_seconds}}s | ${{data.memory_limit_mb}}MB`;
       document.getElementById('problemStatement').textContent = data.problem_statement;
       secondsRemaining = Math.max(0, Math.floor(data.seconds_remaining || 300));
@@ -174,9 +190,10 @@ def render_workspace_html(challenge_token: str) -> str:
 
       require.config({{ paths: {{ vs: 'https://cdnjs.cloudflare.com/ajax/libs/monaco-editor/0.52.2/min/vs' }} }});
       require(['vs/editor/editor.main'], () => {{
+        monacoRef = monaco;
         editorInstance = monaco.editor.create(document.getElementById('editorContainer'), {{
-          value: data.starter_code || '',
-          language: (data.language || 'python').toLowerCase(),
+          value: codeByLang[currentLanguage] || '',
+          language: currentLanguage,
           theme: 'vs-dark',
           fontSize: 13,
           tabSize: 4,
@@ -197,6 +214,18 @@ def render_workspace_html(challenge_token: str) -> str:
       }});
     }}
 
+    document.getElementById('langSelect').addEventListener('change', (e) => {{
+      const nextLang = e.target.value;
+      if (!editorInstance || !monacoRef) return;
+      codeByLang[currentLanguage] = editorInstance.getValue();
+      currentLanguage = nextLang;
+      const model = editorInstance.getModel();
+      if (model) {{
+        monacoRef.editor.setModelLanguage(model, nextLang);
+      }}
+      editorInstance.setValue(codeByLang[nextLang] ?? starterCodes[nextLang] ?? '');
+    }});
+
     document.getElementById('runBtn').addEventListener('click', async () => {{
       if (!editorInstance) return;
       const btn = document.getElementById('runBtn');
@@ -206,7 +235,7 @@ def render_workspace_html(challenge_token: str) -> str:
         const res = await fetch(`/api/workspace/${{TOKEN}}/run`, {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ code: editorInstance.getValue() }}),
+          body: JSON.stringify({{ code: editorInstance.getValue(), language: currentLanguage }}),
         }});
         renderOutput(await res.json());
       }} finally {{
@@ -224,7 +253,7 @@ def render_workspace_html(challenge_token: str) -> str:
         const res = await fetch(`/api/workspace/${{TOKEN}}/submit`, {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ code: editorInstance.getValue(), proctoring_events: proctoringEvents }}),
+          body: JSON.stringify({{ code: editorInstance.getValue(), language: currentLanguage, proctoring_events: proctoringEvents }}),
         }});
         const result = await res.json();
         renderOutput(result.sandbox_result || result);

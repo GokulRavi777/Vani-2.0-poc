@@ -1,5 +1,4 @@
 from typing import TypedDict, List, Dict, Any, Optional, Literal
-from vani.schemas.models import InterviewStateEnum, InterviewIntentEnum
 
 class InterviewState(TypedDict, total=False):
     # Session Identifiers

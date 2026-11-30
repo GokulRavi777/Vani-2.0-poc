@@ -18,7 +18,6 @@ from vani.graph.nodes import (
     resume_node,
     skill_switch_node,
     remaining_questions_node,
-    skip_node,
     ask_skip_confirmation_node,
     classify_skip_preference_node,
     ask_clarification_node,
@@ -33,7 +32,6 @@ from vani.graph.nodes import (
 )
 from vani.session.manager import session_manager
 from vani.guardrails.engine import guardrails
-from config.settings import settings
 
 logger = logging.getLogger("vani.graph.workflow")
 

@@ -23,7 +23,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try {
           const user = await authService.getMe();
           setCandidate(user);
-        } catch (err) {
+        } catch {
           localStorage.removeItem('vani_token');
           setToken(null);
           setCandidate(null);
