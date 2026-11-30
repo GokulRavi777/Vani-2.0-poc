@@ -6,7 +6,7 @@ import {
 import { assessmentService } from '../services/api';
 import { StartSessionCredentials } from '../types';
 import {
-  Mic, MicOff, PhoneOff, Volume2, VolumeX, User, Sparkles, Clock
+  PhoneOff, VolumeX, User, Sparkles, Clock
 } from 'lucide-react';
 import { SecureCodeEditor, CodingChallengePayload } from '../components/SecureCodeEditor';
 
@@ -28,7 +28,6 @@ export const InterviewPage: React.FC = () => {
 
   const [room, setRoom] = useState<Room | null>(null);
   const [connectionState, setConnectionState] = useState<string>('Connecting...');
-  const [isMicMuted, setIsMicMuted] = useState<boolean>(false);
   const [interviewerSpeaking, setInterviewerSpeaking] = useState<boolean>(false);
   const [candidateSpeaking, setCandidateSpeaking] = useState<boolean>(false);
   const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState<boolean>(false);
@@ -147,7 +146,11 @@ export const InterviewPage: React.FC = () => {
           setTranscriptLogs((prev) => [...prev, newItem]);
         } else if (data.type === 'question_ui') {
           if (data.mode === 'coding' && data.payload) {
-            setCodingChallenge({ questionId: data.question_id, payload: data.payload });
+            setCodingChallenge((prev) =>
+              prev?.questionId === data.question_id && prev?.payload?.workspace_url === data.payload?.workspace_url
+                ? prev
+                : { questionId: data.question_id, payload: data.payload }
+            );
           } else {
             setCodingChallenge(null);
           }
@@ -187,10 +190,8 @@ export const InterviewPage: React.FC = () => {
         // Publish local microphone track
         try {
           await lkRoom.localParticipant.setMicrophoneEnabled(true);
-          setIsMicMuted(false);
         } catch (micErr) {
           console.error('Error enabling candidate microphone:', micErr);
-          setIsMicMuted(true);
         }
 
         // Verify audio playback readiness
@@ -258,6 +259,23 @@ export const InterviewPage: React.FC = () => {
     if (!codingChallenge?.payload?.workspace_url || !room) return;
 
     const handleMessage = async (event: MessageEvent) => {
+      if (event.data?.type === 'coding_run_update') {
+        const expectedToken = codingChallenge.payload.challenge_token;
+        if (expectedToken && event.data.challenge_token !== expectedToken) return;
+        const ctxPayload = JSON.stringify({
+          type: 'coding_context_update',
+          challenge_token: event.data.challenge_token,
+          code: event.data.code,
+          language: event.data.language,
+          run_result: event.data.run_result,
+        });
+        await room.localParticipant.publishData(
+          new TextEncoder().encode(ctxPayload),
+          { reliable: true }
+        );
+        return;
+      }
+
       if (event.data?.type !== 'coding_submitted') return;
       const expectedToken = codingChallenge.payload.challenge_token;
       if (expectedToken && event.data.challenge_token !== expectedToken) return;
@@ -295,13 +313,6 @@ export const InterviewPage: React.FC = () => {
     return () => window.removeEventListener('message', handleMessage);
   }, [codingChallenge, room]);
 
-  const toggleMute = async () => {
-    if (!room) return;
-    const nextState = !isMicMuted;
-    await room.localParticipant.setMicrophoneEnabled(!nextState);
-    setIsMicMuted(nextState);
-  };
-
   const handleStartAudio = async () => {
     if (room) {
       await room.startAudio();
@@ -325,7 +336,7 @@ export const InterviewPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col select-none">
+    <div className="h-screen bg-slate-50 text-slate-900 flex flex-col overflow-hidden select-none">
       {/* Offscreen audio rendering container (avoids display:none autoplay restrictions) */}
       <div
         ref={audioContainerRef}
@@ -391,9 +402,9 @@ export const InterviewPage: React.FC = () => {
       )}
 
       {/* Main Workspace: Left Stage + Right Transcript */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
         {/* Left: Speaker Visualizer OR Secured Coding Challenge */}
-        <main className="lg:col-span-7 flex flex-col justify-center items-center p-6 relative border-r border-slate-200 bg-white/40 overflow-hidden">
+        <main className="lg:col-span-7 min-h-0 flex flex-col justify-center items-center p-6 relative border-r border-slate-200 bg-white/40 overflow-hidden">
           {codingChallenge && sessionId ? (
             <div className="w-full h-full flex flex-col">
               {codingChallenge.payload.workspace_url ? (
@@ -498,8 +509,8 @@ export const InterviewPage: React.FC = () => {
         </main>
 
         {/* Right: Live Transcript View */}
-        <aside className="lg:col-span-5 flex flex-col bg-slate-50/60 overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 flex justify-between items-center bg-white/80">
+        <aside className="lg:col-span-5 h-full min-h-0 flex flex-col bg-slate-50/60 overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-200 flex justify-between items-center bg-white/80 flex-shrink-0">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-indigo-600" />
               <h2 className="text-xs font-semibold text-slate-800 uppercase tracking-wider">
@@ -512,7 +523,7 @@ export const InterviewPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex-1 p-4 overflow-y-auto space-y-3.5">
+          <div className="flex-1 min-h-0 p-4 overflow-y-auto space-y-3.5">
             {transcriptLogs.length === 0 ? (
               <div className="h-full flex flex-col justify-center items-center text-center p-6 text-slate-400">
                 <img src="/vani-avatar.png" alt="VANI" className="w-16 h-16 mb-2 object-contain opacity-50" />
@@ -561,35 +572,6 @@ export const InterviewPage: React.FC = () => {
           </div>
         </aside>
       </div>
-
-      {/* Bottom Footer Controls */}
-      <footer className="border-t border-slate-200 bg-white/90 backdrop-blur p-4 flex justify-center items-center gap-4 z-10">
-        <button
-          onClick={toggleMute}
-          className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold border transition cursor-pointer ${
-            isMicMuted
-              ? 'bg-red-50 border-red-200 text-red-600 hover:bg-red-100'
-              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50 shadow-sm'
-          }`}
-        >
-          {isMicMuted ? (
-            <MicOff className="w-4 h-4 text-red-600" />
-          ) : (
-            <Mic className="w-4 h-4 text-emerald-600" />
-          )}
-          <span>{isMicMuted ? 'Microphone Muted' : 'Microphone Live'}</span>
-        </button>
-
-        {audioPlaybackBlocked && (
-          <button
-            onClick={handleStartAudio}
-            className="flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-amber-50 border border-amber-200 text-amber-700 hover:bg-amber-100 transition shadow-sm cursor-pointer"
-          >
-            <Volume2 className="w-4 h-4" />
-            <span>Enable Sound</span>
-          </button>
-        )}
-      </footer>
     </div>
   );
 };

@@ -207,6 +207,15 @@ async def entrypoint(ctx: JobContext) -> None:
             except Exception:
                 return
 
+            if msg.get("type") == "coding_context_update":
+                cur_sess = session_manager.get_or_create(session_id)
+                if cur_sess.current_coding_payload is None:
+                    cur_sess.current_coding_payload = {}
+                cur_sess.current_coding_payload["latest_code"] = msg.get("code") or ""
+                cur_sess.current_coding_payload["latest_language"] = msg.get("language") or "python"
+                cur_sess.current_coding_payload["latest_run_result"] = msg.get("run_result") or {}
+                return
+
             if msg.get("type") == "submit_coding_answer":
                 async def _handle_coding_submit():
                     from vani.graph.workflow import interview_engine
@@ -254,10 +263,23 @@ async def entrypoint(ctx: JobContext) -> None:
                             "type": "question_ui",
                             "mode": cur_sess.current_question_mode,
                             "question_id": cur_sess.current_question_id,
+                            "is_completed": cur_sess.is_completed,
+                            "session_status": cur_sess.session_status,
                             "payload": None,
                         }).encode("utf-8")
                         await ctx.room.local_participant.publish_data(ui_payload, reliable=True)
                     await session.say(reply)
+
+                    if cur_sess.is_completed or cur_sess.is_terminated() or cur_sess.cleanup_completed:
+                        from vani.session.persistence import persist_session_evaluation
+                        cur_sess.finalize_assessment()
+                        await asyncio.to_thread(persist_session_evaluation, cur_sess)
+                        cur_sess.final_response_delivered = True
+                        words = len((reply or "").split())
+                        delay = max(3.0, min(8.0, (words / 2.5) + 1.0))
+                        await asyncio.sleep(delay)
+                        if ctx.room:
+                            await ctx.room.disconnect()
 
                 asyncio.create_task(_handle_coding_submit())
 

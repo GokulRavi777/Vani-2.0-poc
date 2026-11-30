@@ -115,6 +115,8 @@ def route_after_answer(state: InterviewState) -> str:
 
 def route_after_q3(state: InterviewState) -> str:
     """Routes after primary Q3 is completed (checks pending revisits)."""
+    if state.get("agent_response"):
+        return END
     if state.get("revisit_queue") and not state.get("q2_revisit_completed"):
         return "question_delivery"
     return "conclusion"
@@ -279,6 +281,7 @@ def create_interview_graph() -> StateGraph:
         {
             "question_delivery": "question_delivery",
             "conclusion": "conclusion",
+            END: END,
         },
     )
     graph.add_conditional_edges(

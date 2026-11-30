@@ -706,6 +706,23 @@ async def answer_processing_node(state: InterviewState, is_correction: bool = Fa
         session.last_agent_utterance = msg
         return {"stage_2_route": "end", "agent_response": msg, "current_state": "LISTENING"}
 
+    # 1b. Deterministic fast-path for Coding Platform submissions
+    if utterance.startswith("[Coding Submission]"):
+        session.record_answer(
+            question_id=session.current_question_id or "unknown",
+            question_text=session.current_question_text or "Coding Challenge",
+            answer_text=utterance,
+            concepts_identified=["Coding Solution Submitted"],
+            missing_concepts=[],
+        )
+        if session.is_last_primary_question() or not session.can_ask_primary_question():
+            session.q3_completed = True
+            return {"stage_2_route": "route_after_q3"}
+        return {
+            "stage_2_route": "question_delivery",
+            "ack_text": "Thank you for submitting your coding solution. Let's continue.",
+        }
+
     lowered = utterance.lower()
 
     # 2. Hint & Example request check (Strict Assessment Policy: no hints or examples)
@@ -830,6 +847,42 @@ async def answer_processing_node(state: InterviewState, is_correction: bool = Fa
     )
     if _matches_any(lowered, skill_switch_triggers):
         return {"stage_2_route": "skill_switch"}
+
+    # 13b. Coding Mode Debug & Sample-Test Assistant (NEVER reveals solution/algorithm)
+    if session.current_question_mode == "coding" and not is_correction:
+        cp = session.current_coding_payload or {}
+        latest_code = cp.get("latest_code", "")
+        latest_lang = cp.get("latest_language", cp.get("language", "python"))
+        latest_run = cp.get("latest_run_result") or {}
+        run_err = latest_run.get("error") or ""
+        sample_tests = cp.get("sample_tests") or []
+
+        debug_prompt = (
+            "You are VANI, a technical interviewer assisting a candidate during a live coding challenge.\n"
+            "STRICT RULES:\n"
+            "1. NEVER reveal a single word about the solution, algorithm, data structure choice, or how to solve the problem.\n"
+            "2. You may ONLY:\n"
+            "   (a) Spot syntax/compilation errors if present in their latest code or run error.\n"
+            "   (b) Explain what the problem statement or visible sample test cases expect (inputs -> expected output).\n"
+            "3. Keep your spoken response concise (under 55 words).\n\n"
+            f"Problem: {cp.get('problem_title', session.current_question_text)}\n"
+            f"Sample Tests: {sample_tests}\n"
+            f"Language: {latest_lang}\n"
+            f"Latest Run Error: {run_err or 'None'}\n"
+            f"Latest Code Snippet:\n{latest_code[:1200]}\n\n"
+            f"Candidate said: \"{utterance}\"\n"
+            "Respond helpfully without revealing any part of the answer:"
+        )
+        try:
+            llm_reply = await model_service.get_llm().ainvoke(debug_prompt)
+            reply_text = (getattr(llm_reply, "content", None) or str(llm_reply)).strip()
+        except Exception:
+            if run_err:
+                reply_text = f"I see an error in your code: {run_err}. Check your syntax and try running the sample tests again."
+            else:
+                reply_text = "I can help clarify the sample test cases or spot syntax errors, though I cannot share any hints toward the solution."
+        session.last_agent_utterance = reply_text
+        return {"stage_2_route": "end", "agent_response": reply_text, "current_state": "LISTENING"}
 
     # 14. Unified Single-Turn Structured LLM Evaluation
     unified_prompt = prompt_builder.build_unified_turn_prompt(

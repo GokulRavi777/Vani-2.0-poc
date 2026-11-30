@@ -16,47 +16,47 @@ def render_workspace_html(challenge_token: str) -> str:
 </head>
 <body class="bg-slate-950 text-slate-100 h-screen flex flex-col overflow-hidden select-none">
   <!-- Top Bar -->
-  <header class="px-5 py-3 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-4">
-    <div class="flex items-center gap-3">
-      <select id="langSelect" class="px-2.5 py-1 rounded bg-indigo-600/20 border border-indigo-500/40 text-indigo-200 text-xs font-semibold uppercase focus:outline-none cursor-pointer">
+  <header class="px-4 py-2.5 bg-slate-900 border-b border-slate-800 flex items-center justify-between gap-3 flex-shrink-0">
+    <div class="flex items-center gap-2.5 min-w-0">
+      <select id="langSelect" class="px-2.5 py-1 rounded bg-indigo-600/20 border border-indigo-500/40 text-indigo-200 text-xs font-semibold uppercase focus:outline-none cursor-pointer flex-shrink-0">
         <option value="python" class="bg-slate-900 text-slate-100">Python</option>
         <option value="javascript" class="bg-slate-900 text-slate-100">JavaScript</option>
         <option value="java" class="bg-slate-900 text-slate-100">Java</option>
         <option value="cpp" class="bg-slate-900 text-slate-100">C++</option>
         <option value="c" class="bg-slate-900 text-slate-100">C</option>
       </select>
-      <h1 class="text-sm font-bold text-white" id="problemTitle">Loading challenge...</h1>
-      <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[11px]" id="limitsBadge">5s | 128MB</span>
+      <h1 class="text-sm font-bold text-white truncate" id="problemTitle">Loading challenge...</h1>
+      <span class="px-2 py-0.5 rounded bg-slate-800 text-slate-300 text-[11px] flex-shrink-0" id="limitsBadge">5s | 128MB</span>
     </div>
-    <div class="flex items-center gap-3">
-      <span id="timerBadge" class="px-3 py-1 rounded-lg bg-slate-800 border border-slate-700 font-mono text-xs font-semibold text-slate-200">05:00</span>
+    <div class="flex items-center gap-2 flex-shrink-0">
+      <span id="timerBadge" class="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 font-mono text-xs font-semibold text-slate-200">05:00</span>
       <span class="px-2.5 py-1 rounded-lg bg-emerald-950 border border-emerald-700/60 text-emerald-300 text-xs font-medium">Secured Sandbox</span>
     </div>
   </header>
 
   <!-- Security Banner -->
-  <div id="securityBanner" class="hidden px-5 py-2 bg-amber-950/80 border-b border-amber-700/60 text-amber-200 text-xs"></div>
+  <div id="securityBanner" class="hidden px-4 py-1.5 bg-amber-950/80 border-b border-amber-700/60 text-amber-200 text-xs flex-shrink-0"></div>
 
-  <!-- Main Split Pane -->
-  <div class="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-    <!-- Left: Problem & Sample Cases -->
-    <aside class="lg:col-span-5 border-r border-slate-800 bg-slate-900/50 p-5 overflow-y-auto space-y-5">
+  <!-- Main Workspace (Problem Statement + Full-Width Monaco + Pinned Action Bar) -->
+  <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+    <!-- Top: Scrollable Problem & Sample Cases -->
+    <aside class="max-h-[34%] min-h-[110px] border-b border-slate-800 bg-slate-900/50 p-4 overflow-y-auto space-y-3 flex-shrink-0">
       <div>
-        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Problem Statement</h2>
-        <p id="problemStatement" class="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap"></p>
+        <h2 class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Problem Statement</h2>
+        <p id="problemStatement" class="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap"></p>
       </div>
       <div>
-        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-400 mb-2">Sample Test Cases</h2>
-        <div id="sampleCases" class="space-y-2.5 text-xs"></div>
+        <h2 class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-1.5">Sample Test Cases</h2>
+        <div id="sampleCases" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs"></div>
       </div>
     </aside>
 
-    <!-- Right: Monaco Editor + Output -->
-    <main class="lg:col-span-7 flex flex-col overflow-hidden">
-      <div id="editorContainer" class="flex-1 min-h-[280px]"></div>
+    <!-- Bottom: Monaco Editor + Output + Pinned Run/Submit -->
+    <main class="flex-1 min-h-0 flex flex-col overflow-hidden">
+      <div id="editorContainer" class="flex-1 min-h-[160px]"></div>
 
       <!-- Output Console -->
-      <div id="outputPanel" class="hidden border-t border-slate-800 bg-slate-900 p-4 max-h-48 overflow-y-auto text-xs space-y-2">
+      <div id="outputPanel" class="hidden border-t border-slate-800 bg-slate-900 p-3 max-h-36 overflow-y-auto text-xs space-y-2 flex-shrink-0">
         <div class="flex items-center justify-between">
           <span class="font-semibold text-slate-200" id="outputHeader">Sandbox Output</span>
           <span class="font-mono font-semibold" id="outputSummary"></span>
@@ -64,8 +64,8 @@ def render_workspace_html(challenge_token: str) -> str:
         <div id="outputDetails" class="space-y-1.5"></div>
       </div>
 
-      <!-- Action Footer -->
-      <footer class="px-5 py-3 bg-slate-900 border-t border-slate-800 flex items-center justify-between">
+      <!-- Pinned Action Footer -->
+      <footer class="px-4 py-2.5 bg-slate-900 border-t border-slate-800 flex items-center justify-between flex-shrink-0">
         <span class="text-[11px] text-slate-400">Proctoring events: <span id="proctorCount">0</span></span>
         <div class="flex items-center gap-2.5">
           <button id="runBtn" class="px-4 py-2 rounded-lg border border-slate-700 hover:bg-slate-800 text-slate-200 text-xs font-semibold cursor-pointer">
@@ -232,12 +232,23 @@ def render_workspace_html(challenge_token: str) -> str:
       btn.disabled = true;
       btn.textContent = 'Running...';
       try {{
+        const codeVal = editorInstance.getValue();
         const res = await fetch(`/api/workspace/${{TOKEN}}/run`, {{
           method: 'POST',
           headers: {{ 'Content-Type': 'application/json' }},
-          body: JSON.stringify({{ code: editorInstance.getValue(), language: currentLanguage }}),
+          body: JSON.stringify({{ code: codeVal, language: currentLanguage }}),
         }});
-        renderOutput(await res.json());
+        const runData = await res.json();
+        renderOutput(runData);
+        if (window.parent && window.parent !== window) {{
+          window.parent.postMessage({{
+            type: 'coding_run_update',
+            challenge_token: TOKEN,
+            code: codeVal,
+            language: currentLanguage,
+            run_result: runData,
+          }}, '*');
+        }}
       }} finally {{
         btn.disabled = false;
         btn.textContent = 'Run Sample Tests';
