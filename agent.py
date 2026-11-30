@@ -204,8 +204,11 @@ async def entrypoint(ctx: JobContext) -> None:
             try:
                 raw_bytes = getattr(data_packet, "data", data_packet)
                 msg = json.loads(raw_bytes.decode("utf-8"))
-            except Exception:
+            except Exception as err:
+                logger.warning(f"Failed to parse DataChannel packet: {err}")
                 return
+
+            logger.info(f"DataChannel received for session {session_id}: type={msg.get('type')}")
 
             if msg.get("type") == "coding_context_update":
                 cur_sess = session_manager.get_or_create(session_id)
@@ -218,68 +221,71 @@ async def entrypoint(ctx: JobContext) -> None:
 
             if msg.get("type") == "submit_coding_answer":
                 async def _handle_coding_submit():
-                    from vani.graph.workflow import interview_engine
-                    from vani.mcp.client import mcp_client
+                    try:
+                        from vani.graph.workflow import interview_engine
+                        from vani.mcp.client import mcp_client
 
-                    cur_sess = session_manager.get_or_create(session_id)
-                    agent_llm.cancel_answer_timer()
-                    cur_sess.current_question_mode = "voice"
-                    cur_sess.current_coding_payload = None
-                    challenge_token = msg.get("challenge_token")
-                    sr = msg.get("sandbox_result") or {}
-                    code_str = msg.get("code") or ""
-                    proctoring = msg.get("proctoring_events") or []
+                        cur_sess = session_manager.get_or_create(session_id)
+                        agent_llm.cancel_answer_timer()
+                        cur_sess.current_question_mode = "voice"
+                        cur_sess.current_coding_payload = None
+                        challenge_token = msg.get("challenge_token")
+                        sr = msg.get("sandbox_result") or {}
+                        code_str = msg.get("code") or ""
+                        proctoring = msg.get("proctoring_events") or []
 
-                    # Prefer authoritative graded result from the Standalone Coding Platform MCP
-                    if challenge_token:
-                        auth_res = await mcp_client.aget_coding_submission_result(challenge_token)
-                        if auth_res and auth_res.get("status") == "SUBMITTED":
-                            code_str = auth_res.get("submitted_code") or code_str
-                            proctoring = auth_res.get("proctoring_events") or proctoring
-                            ev = auth_res.get("evaluation") or {}
-                            sr = {
-                                "passed": ev.get("passed", sr.get("passed", 0)),
-                                "total": ev.get("total", sr.get("total", 0)),
-                                "sample_passed": auth_res.get("sample_passed", 0),
-                                "hidden_passed": auth_res.get("hidden_passed", 0),
-                                "runtime_ms": auth_res.get("runtime_ms", 0.0),
-                                "sandbox_mode": ev.get("sandbox_mode", "coding_platform_mcp"),
-                            }
+                        # Prefer authoritative graded result from the Standalone Coding Platform MCP
+                        if challenge_token:
+                            auth_res = await mcp_client.aget_coding_submission_result(challenge_token)
+                            if auth_res and auth_res.get("status") == "SUBMITTED":
+                                code_str = auth_res.get("submitted_code") or code_str
+                                proctoring = auth_res.get("proctoring_events") or proctoring
+                                ev = auth_res.get("evaluation") or {}
+                                sr = {
+                                    "passed": ev.get("passed", sr.get("passed", 0)),
+                                    "total": ev.get("total", sr.get("total", 0)),
+                                    "sample_passed": auth_res.get("sample_passed", 0),
+                                    "hidden_passed": auth_res.get("hidden_passed", 0),
+                                    "runtime_ms": auth_res.get("runtime_ms", 0.0),
+                                    "sandbox_mode": ev.get("sandbox_mode", "coding_platform_mcp"),
+                                }
 
-                    if proctoring:
-                        cur_sess.proctoring_events.extend(proctoring)
+                        if proctoring:
+                            cur_sess.proctoring_events.extend(proctoring)
 
-                    summary_utterance = (
-                        f"[Coding Submission] Passed {sr.get('passed', 0)}/{sr.get('total', 0)} test cases "
-                        f"(sample={sr.get('sample_passed', '?')}, hidden={sr.get('hidden_passed', '?')}, "
-                        f"sandbox={sr.get('sandbox_mode', 'unknown')}, runtime_ms={sr.get('runtime_ms', 0)}). "
-                        f"Submitted Python code:\n{code_str}"
-                    )
-                    reply = await interview_engine.handle_candidate_utterance(session_id, summary_utterance)
-                    if ctx.room and ctx.room.local_participant:
-                        t_payload = json.dumps({"type": "transcript", "sender": "Vani", "text": reply}).encode("utf-8")
-                        await ctx.room.local_participant.publish_data(t_payload, reliable=True)
-                        ui_payload = json.dumps({
-                            "type": "question_ui",
-                            "mode": cur_sess.current_question_mode,
-                            "question_id": cur_sess.current_question_id,
-                            "is_completed": cur_sess.is_completed,
-                            "session_status": cur_sess.session_status,
-                            "payload": None,
-                        }).encode("utf-8")
-                        await ctx.room.local_participant.publish_data(ui_payload, reliable=True)
-                    await session.say(reply)
+                        summary_utterance = (
+                            f"[Coding Submission] Passed {sr.get('passed', 0)}/{sr.get('total', 0)} test cases "
+                            f"(sample={sr.get('sample_passed', '?')}, hidden={sr.get('hidden_passed', '?')}, "
+                            f"sandbox={sr.get('sandbox_mode', 'unknown')}, runtime_ms={sr.get('runtime_ms', 0)}). "
+                            f"Submitted Python code:\n{code_str}"
+                        )
+                        reply = await interview_engine.handle_candidate_utterance(session_id, summary_utterance)
+                        if ctx.room and ctx.room.local_participant:
+                            t_payload = json.dumps({"type": "transcript", "sender": "Vani", "text": reply}).encode("utf-8")
+                            await ctx.room.local_participant.publish_data(t_payload, reliable=True)
+                            ui_payload = json.dumps({
+                                "type": "question_ui",
+                                "mode": cur_sess.current_question_mode,
+                                "question_id": cur_sess.current_question_id,
+                                "is_completed": cur_sess.is_completed,
+                                "session_status": cur_sess.session_status,
+                                "payload": None,
+                            }).encode("utf-8")
+                            await ctx.room.local_participant.publish_data(ui_payload, reliable=True)
+                        await session.say(reply)
 
-                    if cur_sess.is_completed or cur_sess.is_terminated() or cur_sess.cleanup_completed:
-                        from vani.session.persistence import persist_session_evaluation
-                        cur_sess.finalize_assessment()
-                        await asyncio.to_thread(persist_session_evaluation, cur_sess)
-                        cur_sess.final_response_delivered = True
-                        words = len((reply or "").split())
-                        delay = max(3.0, min(8.0, (words / 2.5) + 1.0))
-                        await asyncio.sleep(delay)
-                        if ctx.room:
-                            await ctx.room.disconnect()
+                        if cur_sess.is_completed or cur_sess.is_terminated() or cur_sess.cleanup_completed:
+                            from vani.session.persistence import persist_session_evaluation
+                            cur_sess.finalize_assessment()
+                            await asyncio.to_thread(persist_session_evaluation, cur_sess)
+                            cur_sess.final_response_delivered = True
+                            words = len((reply or "").split())
+                            delay = max(3.0, min(8.0, (words / 2.5) + 1.0))
+                            await asyncio.sleep(delay)
+                            if ctx.room:
+                                await ctx.room.disconnect()
+                    except Exception as exc:
+                        logger.error(f"Error handling submit_coding_answer for {session_id}: {exc}", exc_info=True)
 
                 asyncio.create_task(_handle_coding_submit())
 

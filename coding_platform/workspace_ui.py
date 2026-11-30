@@ -211,6 +211,21 @@ def render_workspace_html(challenge_token: str) -> str:
             logProctor('blocked_clipboard', 'Copy/Paste/Cut is disabled in the secure coding workspace.');
           }}
         }});
+        let codeSyncTimer = null;
+        editorInstance.onDidChangeModelContent(() => {{
+          if (codeSyncTimer) clearTimeout(codeSyncTimer);
+          codeSyncTimer = setTimeout(() => {{
+            if (window.parent && window.parent !== window) {{
+              window.parent.postMessage({{
+                type: 'coding_run_update',
+                challenge_token: TOKEN,
+                code: editorInstance.getValue(),
+                language: currentLanguage,
+                run_result: {{}},
+              }}, '*');
+            }}
+          }}, 1000);
+        }});
       }});
     }}
 

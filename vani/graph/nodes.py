@@ -850,6 +850,9 @@ async def answer_processing_node(state: InterviewState, is_correction: bool = Fa
 
     # 13b. Coding Mode Debug & Sample-Test Assistant (NEVER reveals solution/algorithm)
     if session.current_question_mode == "coding" and not is_correction:
+        import ast as _ast
+        from langchain_core.messages import HumanMessage
+
         cp = session.current_coding_payload or {}
         latest_code = cp.get("latest_code", "")
         latest_lang = cp.get("latest_language", cp.get("language", "python"))
@@ -857,30 +860,42 @@ async def answer_processing_node(state: InterviewState, is_correction: bool = Fa
         run_err = latest_run.get("error") or ""
         sample_tests = cp.get("sample_tests") or []
 
+        # Deterministic syntax check for Python even before candidate clicks Run
+        if not run_err and latest_code.strip() and latest_lang == "python":
+            try:
+                _ast.parse(latest_code)
+            except SyntaxError as syn_err:
+                run_err = f"SyntaxError at line {syn_err.lineno}: {syn_err.msg}"
+
         debug_prompt = (
             "You are VANI, a technical interviewer assisting a candidate during a live coding challenge.\n"
             "STRICT RULES:\n"
             "1. NEVER reveal a single word about the solution, algorithm, data structure choice, or how to solve the problem.\n"
             "2. You may ONLY:\n"
-            "   (a) Spot syntax/compilation errors if present in their latest code or run error.\n"
+            "   (a) Spot syntax/compilation errors if present in their latest code or run error (give the line number and syntax issue).\n"
             "   (b) Explain what the problem statement or visible sample test cases expect (inputs -> expected output).\n"
             "3. Keep your spoken response concise (under 55 words).\n\n"
             f"Problem: {cp.get('problem_title', session.current_question_text)}\n"
             f"Sample Tests: {sample_tests}\n"
             f"Language: {latest_lang}\n"
-            f"Latest Run Error: {run_err or 'None'}\n"
-            f"Latest Code Snippet:\n{latest_code[:1200]}\n\n"
+            f"Detected Syntax/Run Error: {run_err or 'None detected'}\n"
+            f"Latest Code Snippet:\n{latest_code[:1200] or '(no code synced yet)'}\n\n"
             f"Candidate said: \"{utterance}\"\n"
             "Respond helpfully without revealing any part of the answer:"
         )
         try:
-            llm_reply = await model_service.get_llm().ainvoke(debug_prompt)
-            reply_text = (getattr(llm_reply, "content", None) or str(llm_reply)).strip()
-        except Exception:
+            llm_reply = await model_service.get_llm().ainvoke([HumanMessage(content=debug_prompt)])
+            reply_text = model_service._extract_text(llm_reply.content).strip()
+            if not reply_text:
+                raise ValueError("Empty LLM debug response")
+        except Exception as exc:
+            logger.warning(f"Coding debug LLM fallback triggered: {exc}")
             if run_err:
-                reply_text = f"I see an error in your code: {run_err}. Check your syntax and try running the sample tests again."
+                reply_text = f"I spotted a syntax or runtime error in your code: {run_err}. Fix that line and try running the sample tests again."
+            elif not latest_code.strip():
+                reply_text = "I haven't received your latest code yet. Please click Run Sample Tests so I can inspect any syntax errors, or ask me to explain the sample test cases."
             else:
-                reply_text = "I can help clarify the sample test cases or spot syntax errors, though I cannot share any hints toward the solution."
+                reply_text = "Your code syntax looks valid so far. Ask me if you want a walkthrough of any sample test case."
         session.last_agent_utterance = reply_text
         return {"stage_2_route": "end", "agent_response": reply_text, "current_state": "LISTENING"}
 
