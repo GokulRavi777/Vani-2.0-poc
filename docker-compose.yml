@@ -35,8 +35,10 @@ services:
     restart: unless-stopped
     depends_on:
       - backend
+      - coding_platform
     environment:
       - DATABASE_URL=sqlite:////app/data/vani_platform.db
+      - CODING_PLATFORM_MCP_URL=http://coding_platform:8100/mcp
       - LIVEKIT_URL=${LIVEKIT_URL}
       - LIVEKIT_API_KEY=${LIVEKIT_API_KEY}
       - LIVEKIT_API_SECRET=${LIVEKIT_API_SECRET}
@@ -54,7 +56,24 @@ services:
     networks:
       - vani-network
 
-  # 3. React Frontend Client (NGINX Reverse Proxy)
+  # 3. Standalone Coding Platform + MCP Server
+  coding_platform:
+    build:
+      context: .
+      dockerfile: Dockerfile.coding_platform
+    container_name: vani-coding-platform
+    restart: unless-stopped
+    ports:
+      - "8100:8100"
+    environment:
+      - CODING_DATABASE_URL=sqlite:////app/data/coding_platform.db
+      - CODING_PLATFORM_PUBLIC_URL=${CODING_PLATFORM_PUBLIC_URL:-http://localhost:8100}
+    volumes:
+      - vani-data:/app/data
+    networks:
+      - vani-network
+
+  # 4. React Frontend Client (NGINX Reverse Proxy)
   frontend:
     build:
       context: ./frontend

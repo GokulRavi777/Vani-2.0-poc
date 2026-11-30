@@ -413,18 +413,27 @@ async def skill_selection_node(state: InterviewState) -> Dict[str, Any]:
     return {"current_state": "CONCLUSION", "agent_response": "Unable to retrieve questions. Concluding interview."}
 
 async def question_delivery_node(state: InterviewState) -> Dict[str, Any]:
-    """UC11, UC12: Retrieves and delivers primary technical question."""
+    """UC11, UC12: Retrieves and delivers primary technical question (replaces final slot with coding challenge)."""
     session = session_manager.get_or_create(state["session_id"])
-    
+
     # Deterministic limit check
     if not session.can_ask_primary_question():
         return await conclusion_node(state)
 
-    q_res = await mcp_client.aget_next_question(
-        session.session_id,
-        session.selected_skill,
-        sub_skill=session.selected_sub_skill,
-    )
+    is_coding_slot = (session.primary_question_count + 1) >= session.max_primary_questions
+    if is_coding_slot:
+        q_res = await mcp_client.aget_coding_question(
+            session.session_id,
+            session.selected_skill,
+            sub_skill=session.selected_sub_skill,
+        )
+    else:
+        q_res = await mcp_client.aget_next_question(
+            session.session_id,
+            session.selected_skill,
+            sub_skill=session.selected_sub_skill,
+        )
+
     if q_res.get("status") != "success":
         return await conclusion_node(state)
 
@@ -440,16 +449,32 @@ async def question_delivery_node(state: InterviewState) -> Dict[str, Any]:
     num_words = ["one", "two", "three"]
     word_num = num_words[q_num - 1] if q_num <= 3 else str(q_num)
 
-    if q_num == 1:
-        skill = session.selected_skill or "Python"
-        response = (
-            f"Wonderful! Today's interview consists of three foundational {skill} questions with follow-ups. "
-            f"Question one: {q_data['question_text']}"
-        )
-    else:
+    if is_coding_slot and q_data.get("coding_payload"):
+        session.current_question_mode = "coding"
+        session.current_coding_payload = q_data["coding_payload"]
+        session.answer_timer_duration = 300.0
+        title = q_data["coding_payload"].get("problem_title", "your coding task")
         ack_prefix = (state.get("ack_text") or "").strip()
-        q_str = f"Question {word_num}: {q_data['question_text']}"
+        q_str = (
+            f"Question {word_num} is a coding challenge. "
+            f"I have opened the secure code editor on your screen for {title}. "
+            "Write your solution, run your tests, and click Submit when ready."
+        )
         response = f"{ack_prefix} {q_str}".strip() if ack_prefix else q_str
+    else:
+        session.current_question_mode = "voice"
+        session.current_coding_payload = None
+        if q_num == 1:
+            skill = session.selected_skill or "Python"
+            response = (
+                f"Today's interview consists of three foundational {skill} questions with follow-ups. "
+                f"Question one: {q_data['question_text']}"
+            )
+        else:
+            ack_prefix = (state.get("ack_text") or "").strip()
+            q_str = f"Question {word_num}: {q_data['question_text']}"
+            response = f"{ack_prefix} {q_str}".strip() if ack_prefix else q_str
+
     session.last_agent_utterance = response
 
     return {
@@ -1208,6 +1233,8 @@ async def conclusion_node(state: InterviewState) -> Dict[str, Any]:
         )
 
     # Initial conclusion entry (from Stage 2 after Q3/revisits are all completed)
+    session.current_question_mode = "voice"
+    session.current_coding_payload = None
     session.current_state = "CONCLUSION"
     session.active_question_stage = "STAGE_3_CONCLUSION"
     session.conclusion_started = True

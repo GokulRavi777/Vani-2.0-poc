@@ -1,3 +1,6 @@
+import json
+import logging
+import os
 from typing import Dict, Any, List, Optional
 from langchain_core.tools import tool
 from vani.mcp.server import (
@@ -7,8 +10,41 @@ from vani.mcp.server import (
     select_interview_skill as _select_skill,
     get_next_question as _get_question,
     aget_next_question as _aget_question,
+    aget_coding_question as _aget_coding_question,
     save_interview_response as _save_response,
 )
+
+logger = logging.getLogger("vani.mcp.client")
+CODING_PLATFORM_MCP_URL = os.getenv("CODING_PLATFORM_MCP_URL", "http://localhost:8100/mcp")
+
+
+async def _invoke_coding_platform_mcp(tool_name: str, args: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Invokes a tool on the standalone Coding Platform MCP server via langchain-mcp-adapters."""
+    try:
+        from langchain_mcp_adapters.client import MultiServerMCPClient
+
+        client = MultiServerMCPClient(
+            {
+                "coding_platform": {
+                    "transport": "streamable_http",
+                    "url": CODING_PLATFORM_MCP_URL,
+                }
+            }
+        )
+        tools = {t.name: t for t in await client.get_tools()}
+        if tool_name not in tools:
+            logger.warning(f"Tool '{tool_name}' not found on Coding Platform MCP ({CODING_PLATFORM_MCP_URL}).")
+            return None
+        raw = await tools[tool_name].ainvoke(args)
+        if isinstance(raw, str):
+            return json.loads(raw)
+        if isinstance(raw, list) and raw and isinstance(raw[0], dict) and "text" in raw[0]:
+            return json.loads(raw[0]["text"])
+        if isinstance(raw, dict):
+            return raw
+    except Exception as exc:
+        logger.warning(f"Coding Platform MCP call '{tool_name}' failed: {exc}")
+    return None
 
 @tool
 def list_available_skills_tool() -> Dict[str, Any]:
@@ -80,6 +116,51 @@ class MCPClient:
     @staticmethod
     async def aget_next_question(session_id: str, skill: Optional[str] = None, sub_skill: Optional[str] = None) -> Dict[str, Any]:
         return await _aget_question(session_id, skill, sub_skill=sub_skill)
+
+    @staticmethod
+    async def aget_coding_question(
+        session_id: str,
+        skill: Optional[str] = None,
+        sub_skill: Optional[str] = None,
+        candidate_id: str = "candidate",
+    ) -> Dict[str, Any]:
+        mcp_res = await _invoke_coding_platform_mcp(
+            "create_coding_session",
+            {
+                "vani_session_id": session_id,
+                "candidate_id": candidate_id,
+                "skill": skill or "Python",
+                "sub_skill": sub_skill,
+                "difficulty": "medium",
+                "time_window_seconds": 300,
+            },
+        )
+        if mcp_res and mcp_res.get("status") == "success":
+            return {
+                "status": "success",
+                "question": {
+                    "id": mcp_res["question_id"],
+                    "question_text": mcp_res["spoken_prompt"],
+                    "topic": skill or "Python",
+                    "expected_concepts": ["Correctness", "Edge Cases", "Time & Space Complexity"],
+                    "coding_payload": {
+                        "problem_title": mcp_res["problem_title"],
+                        "workspace_url": mcp_res["workspace_url"],
+                        "challenge_token": mcp_res["challenge_token"],
+                        "language": mcp_res.get("language", "python"),
+                        "time_limit_seconds": mcp_res.get("time_limit_seconds", 5.0),
+                        "memory_limit_mb": mcp_res.get("memory_limit_mb", 128),
+                    },
+                },
+            }
+        return await _aget_coding_question(session_id, skill, sub_skill=sub_skill)
+
+    @staticmethod
+    async def aget_coding_submission_result(challenge_token: str) -> Optional[Dict[str, Any]]:
+        return await _invoke_coding_platform_mcp(
+            "get_submission_result",
+            {"challenge_token": challenge_token},
+        )
 
     @staticmethod
     def save_interview_response(

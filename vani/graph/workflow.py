@@ -135,33 +135,41 @@ def create_interview_graph() -> StateGraph:
     """Builds the authoritative LangGraph StateGraph for VANI 2.0 as a vertical top-down flowchart."""
     graph = StateGraph(InterviewState)
 
-    # 1. Register workflow nodes (greeting is the first node on START)
+    # ---------------------------------------------------------
+    # 1. Register Nodes (Grouped by Stage)
+    # ---------------------------------------------------------
+    # Stage 1: Onboarding & Readiness
     graph.add_node("greeting", greeting_node)
     graph.add_node("readiness", readiness_node)
     graph.add_node("onboarding", onboarding_node)
     graph.add_node("preparation_wait", preparation_wait_node)
-    graph.add_node("termination", stage1_termination_node)
+
+    # Stage 2: Question Loop & Turn Controls
     graph.add_node("question_delivery", question_delivery_node)
     graph.add_node("answer_processing", answer_processing_node)
     graph.add_node("follow_up", stage2_follow_up_node)
     graph.add_node("repeat", repeat_node)
+    graph.add_node("example_clarification", example_clarification_node)
+    graph.add_node("remaining_questions", remaining_questions_node)
+    graph.add_node("correction", correction_node)
+    graph.add_node("skill_switch", skill_switch_node)
+    graph.add_node("recovery", recovery_node)
     graph.add_node("pause", pause_node)
     graph.add_node("resume", resume_node)
-    graph.add_node("skill_switch", skill_switch_node)
-    graph.add_node("remaining_questions", remaining_questions_node)
-    graph.add_node("skip", skip_node)
     graph.add_node("ask_skip_confirmation", ask_skip_confirmation_node)
     graph.add_node("classify_skip_preference", classify_skip_preference_node)
     graph.add_node("ask_clarification", ask_clarification_node)
     graph.add_node("route_after_q3", route_after_q3_node)
-    graph.add_node("example_clarification", example_clarification_node)
-    graph.add_node("correction", correction_node)
-    graph.add_node("recovery", recovery_node)
+
+    # Stage 3: Conclusion, Termination & Persistence
+    graph.add_node("termination", stage1_termination_node)
+    graph.add_node("voluntary_termination", voluntary_termination_node)
     graph.add_node("conclusion", conclusion_node)
     graph.add_node("finalization", finalization_node)
-    graph.add_node("voluntary_termination", voluntary_termination_node)
 
-    # 2. Direct Conditional Entry from START (greeting is first node)
+    # ---------------------------------------------------------
+    # 2. Top-Down Entry Routing (START -> Stage 1 / 2 / 3)
+    # ---------------------------------------------------------
     graph.add_conditional_edges(
         START,
         route_from_start,
@@ -175,7 +183,9 @@ def create_interview_graph() -> StateGraph:
         },
     )
 
-    # 3. Stage 1: Greeting -> Readiness -> Onboarding / Preparation Wait / Termination / Question Delivery
+    # ---------------------------------------------------------
+    # 3. Stage 1 Flow: Greeting -> Readiness -> Question Delivery
+    # ---------------------------------------------------------
     graph.add_conditional_edges(
         "greeting",
         _stop_if_responded("readiness"),
@@ -187,23 +197,23 @@ def create_interview_graph() -> StateGraph:
         {
             "onboarding": "onboarding",
             "preparation_wait": "preparation_wait",
+            "question_delivery": "question_delivery",
             "termination": "termination",
             "voluntary_termination": "voluntary_termination",
-            "question_delivery": "question_delivery",
             END: END,
         },
     )
     graph.add_edge("onboarding", END)
     graph.add_edge("preparation_wait", END)
-    graph.add_edge("termination", END)
 
-    # 4. Stage 2: Question Delivery -> Answer Processing
+    # ---------------------------------------------------------
+    # 4. Stage 2 Flow: Question Delivery -> Answer Processing
+    # ---------------------------------------------------------
     graph.add_conditional_edges(
         "question_delivery",
         _stop_if_responded("answer_processing"),
         {"answer_processing": "answer_processing", END: END},
     )
-
     graph.add_conditional_edges(
         "answer_processing",
         route_after_answer,
@@ -217,18 +227,17 @@ def create_interview_graph() -> StateGraph:
             "recovery": "recovery",
             "pause": "pause",
             "resume": "resume",
-            "skip": "skip",
+            "skip": "ask_skip_confirmation",
             "question_delivery": "question_delivery",
             "route_after_q3": "route_after_q3",
             "termination": "termination",
-            "conclusion": "conclusion",
             "voluntary_termination": "voluntary_termination",
+            "conclusion": "conclusion",
             END: END,
         },
     )
-    graph.add_edge("follow_up", END)
 
-    # 5. Pause -> Resume Sub-Flow
+    # Pause -> Resume sub-flow
     graph.add_conditional_edges(
         "pause",
         _stop_if_responded("resume"),
@@ -236,8 +245,7 @@ def create_interview_graph() -> StateGraph:
     )
     graph.add_edge("resume", END)
 
-    # 6. Skip & FIFO Revisit Sub-Flow
-    graph.add_edge("skip", "ask_skip_confirmation")
+    # Skip & FIFO Revisit sub-flow
     graph.add_conditional_edges(
         "ask_skip_confirmation",
         _stop_if_responded("classify_skip_preference"),
@@ -255,7 +263,18 @@ def create_interview_graph() -> StateGraph:
     )
     graph.add_edge("ask_clarification", END)
 
-    # 7. Stage 3: Post-Q3 Revisit Check -> Conclusion -> END
+    # In-turn Stage 2 helpers
+    graph.add_edge("follow_up", END)
+    graph.add_edge("repeat", END)
+    graph.add_edge("example_clarification", END)
+    graph.add_edge("remaining_questions", END)
+    graph.add_edge("correction", END)
+    graph.add_edge("skill_switch", END)
+    graph.add_edge("recovery", END)
+
+    # ---------------------------------------------------------
+    # 5. Stage 3 Flow: Exit Check -> Conclusion / Termination -> Finalization -> END
+    # ---------------------------------------------------------
     graph.add_conditional_edges(
         "route_after_q3",
         route_after_q3,
@@ -263,6 +282,11 @@ def create_interview_graph() -> StateGraph:
             "question_delivery": "question_delivery",
             "conclusion": "conclusion",
         },
+    )
+    graph.add_conditional_edges(
+        "termination",
+        _stop_if_responded("finalization"),
+        {"finalization": "finalization", END: END},
     )
     graph.add_conditional_edges(
         "voluntary_termination",
@@ -275,14 +299,6 @@ def create_interview_graph() -> StateGraph:
         {"finalization": "finalization", END: END},
     )
     graph.add_edge("finalization", END)
-
-    # 8. In-Turn Helpers
-    graph.add_edge("repeat", END)
-    graph.add_edge("example_clarification", END)
-    graph.add_edge("remaining_questions", END)
-    graph.add_edge("correction", END)
-    graph.add_edge("skill_switch", END)
-    graph.add_edge("recovery", END)
 
     return graph
 

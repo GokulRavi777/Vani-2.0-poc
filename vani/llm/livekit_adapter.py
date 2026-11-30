@@ -218,14 +218,41 @@ class VaniInterviewerLLMStream(llm.LLMStream):
                     self.session_id, last_user_message
                 )
 
-            # Broadcast Vani transcript to room data channel
+            # Broadcast Vani transcript + current UI mode (voice vs coding) to room data channel
             if self.llm._room and hasattr(self.llm._room, "local_participant") and self.llm._room.local_participant and response_text:
                 try:
                     import json
                     v_payload = json.dumps({"type": "transcript", "sender": "Vani", "text": response_text}).encode("utf-8")
                     await self.llm._room.local_participant.publish_data(v_payload, reliable=True)
+
+                    sess = session_manager.get(self.session_id)
+                    if sess:
+                        safe_coding_payload = None
+                        if sess.current_question_mode == "coding" and sess.current_coding_payload:
+                            cp = sess.current_coding_payload
+                            safe_coding_payload = {
+                                "problem_title": cp.get("problem_title"),
+                                "problem_statement": cp.get("problem_statement"),
+                                "workspace_url": cp.get("workspace_url"),
+                                "challenge_token": cp.get("challenge_token"),
+                                "time_limit_seconds": cp.get("time_limit_seconds"),
+                                "memory_limit_mb": cp.get("memory_limit_mb"),
+                                "language": cp.get("language", "python"),
+                                "function_name": cp.get("function_name", "solve"),
+                                "starter_code": cp.get("starter_code", ""),
+                                "sample_tests": [
+                                    tc for tc in cp.get("test_cases", []) if not tc.get("is_hidden")
+                                ],
+                            }
+                        ui_payload = json.dumps({
+                            "type": "question_ui",
+                            "mode": sess.current_question_mode,
+                            "question_id": sess.current_question_id,
+                            "payload": safe_coding_payload,
+                        }).encode("utf-8")
+                        await self.llm._room.local_participant.publish_data(ui_payload, reliable=True)
                 except Exception as err:
-                    logger.warning(f"Error publishing Vani transcript: {err}")
+                    logger.warning(f"Error publishing Vani transcript/UI: {err}")
 
             # Stream words/sentences to LiveKit TTS
             chunk_id = utils.shortuuid("VANI_")
@@ -243,8 +270,9 @@ class VaniInterviewerLLMStream(llm.LLMStream):
             if sess.current_state == "PREPARATION_WAIT":
                 self.llm.start_prep_timer()
             elif sess.current_state in ["LISTENING", "ASKING_QUESTION"] and not sess.is_terminated():
-                # Start 30-second answer window after question is delivered
-                self.llm.start_answer_timer(duration=sess.answer_timer_duration)
+                # Coding challenges get a 5-minute (300s) window; voice questions use sess.answer_timer_duration
+                duration = 300.0 if sess.current_question_mode == "coding" else sess.answer_timer_duration
+                self.llm.start_answer_timer(duration=duration)
             elif sess.is_terminated() or sess.cleanup_completed:
                 self.llm.cancel_prep_timer()
                 self.llm.cancel_answer_timer()

@@ -80,6 +80,18 @@ class CompleteSessionRequest(BaseModel):
     reason: Optional[str] = "NORMAL_CONCLUSION"
 
 
+class ExecuteCodeRequest(BaseModel):
+    code: str
+    function_name: Optional[str] = None
+    test_cases: Optional[List[Dict[str, Any]]] = None
+
+
+class SubmitCodeRequest(BaseModel):
+    question_id: str
+    code: str
+    proctoring_events: List[Dict[str, Any]] = []
+
+
 class AssessmentResultResponse(BaseModel):
     session_id: str
     candidate_id: str

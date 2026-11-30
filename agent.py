@@ -198,7 +198,70 @@ async def entrypoint(ctx: JobContext) -> None:
         # 4. Brief 1.0s buffer allowing candidate WebRTC audio tracks & playback to establish cleanly
         await asyncio.sleep(1.0)
 
-        # 5. Start agent session (invokes agent.on_enter which triggers greeting)
+        # 5. Listen for interactive coding submissions from frontend over LiveKit DataChannel
+        @ctx.room.on("data_received")
+        def on_data_received(data_packet: Any) -> None:
+            try:
+                raw_bytes = getattr(data_packet, "data", data_packet)
+                msg = json.loads(raw_bytes.decode("utf-8"))
+            except Exception:
+                return
+
+            if msg.get("type") == "submit_coding_answer":
+                async def _handle_coding_submit():
+                    from vani.graph.workflow import interview_engine
+                    from vani.mcp.client import mcp_client
+
+                    cur_sess = session_manager.get_or_create(session_id)
+                    agent_llm.cancel_answer_timer()
+                    cur_sess.current_question_mode = "voice"
+                    cur_sess.current_coding_payload = None
+                    challenge_token = msg.get("challenge_token")
+                    sr = msg.get("sandbox_result") or {}
+                    code_str = msg.get("code") or ""
+                    proctoring = msg.get("proctoring_events") or []
+
+                    # Prefer authoritative graded result from the Standalone Coding Platform MCP
+                    if challenge_token:
+                        auth_res = await mcp_client.aget_coding_submission_result(challenge_token)
+                        if auth_res and auth_res.get("status") == "SUBMITTED":
+                            code_str = auth_res.get("submitted_code") or code_str
+                            proctoring = auth_res.get("proctoring_events") or proctoring
+                            ev = auth_res.get("evaluation") or {}
+                            sr = {
+                                "passed": ev.get("passed", sr.get("passed", 0)),
+                                "total": ev.get("total", sr.get("total", 0)),
+                                "sample_passed": auth_res.get("sample_passed", 0),
+                                "hidden_passed": auth_res.get("hidden_passed", 0),
+                                "runtime_ms": auth_res.get("runtime_ms", 0.0),
+                                "sandbox_mode": ev.get("sandbox_mode", "coding_platform_mcp"),
+                            }
+
+                    if proctoring:
+                        cur_sess.proctoring_events.extend(proctoring)
+
+                    summary_utterance = (
+                        f"[Coding Submission] Passed {sr.get('passed', 0)}/{sr.get('total', 0)} test cases "
+                        f"(sample={sr.get('sample_passed', '?')}, hidden={sr.get('hidden_passed', '?')}, "
+                        f"sandbox={sr.get('sandbox_mode', 'unknown')}, runtime_ms={sr.get('runtime_ms', 0)}). "
+                        f"Submitted Python code:\n{code_str}"
+                    )
+                    reply = await interview_engine.handle_candidate_utterance(session_id, summary_utterance)
+                    if ctx.room and ctx.room.local_participant:
+                        t_payload = json.dumps({"type": "transcript", "sender": "Vani", "text": reply}).encode("utf-8")
+                        await ctx.room.local_participant.publish_data(t_payload, reliable=True)
+                        ui_payload = json.dumps({
+                            "type": "question_ui",
+                            "mode": cur_sess.current_question_mode,
+                            "question_id": cur_sess.current_question_id,
+                            "payload": None,
+                        }).encode("utf-8")
+                        await ctx.room.local_participant.publish_data(ui_payload, reliable=True)
+                    await session.say(reply)
+
+                asyncio.create_task(_handle_coding_submit())
+
+        # 6. Start agent session (invokes agent.on_enter which triggers greeting)
         await session.start(agent=agent, room=ctx.room)
 
         # 6. Reconnection listener for candidate page reloads before answering questions

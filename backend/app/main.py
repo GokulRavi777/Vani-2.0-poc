@@ -21,7 +21,9 @@ from backend.app.schemas import (
     SkillsResponse, SkillItem, SubSkillItem, CreateSessionRequest,
     StartSessionResponse, SessionStatusResponse,
     CompleteSessionRequest, AssessmentResultResponse,
+    ExecuteCodeRequest, SubmitCodeRequest,
 )
+from vani.sandbox.runner import run_python_tests
 from backend.app.auth import (
     hash_password, verify_password, create_access_token, decode_access_token
 )
@@ -278,6 +280,65 @@ async def start_session(
         skill=sess.selected_skill,
         status=sess.session_status,
     )
+
+
+@app.post("/api/sessions/{session_id}/run-code")
+def run_candidate_code(
+    session_id: str,
+    req: ExecuteCodeRequest,
+    candidate: Candidate = Depends(get_current_candidate),
+    db: Session = Depends(get_db),
+):
+    """Runs candidate code against visible sample test cases inside an isolated sandbox."""
+    sess = db.query(InterviewSession).filter(
+        InterviewSession.id == session_id,
+        InterviewSession.candidate_id == candidate.id,
+    ).first()
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    agent_sess = session_manager.get(sess.room_name)
+    coding_payload = agent_sess.current_coding_payload if agent_sess else None
+    fn_name = req.function_name or (coding_payload.get("function_name") if coding_payload else "solve")
+    if req.test_cases is not None:
+        cases = req.test_cases
+    elif coding_payload:
+        cases = [tc for tc in coding_payload.get("test_cases", []) if not tc.get("is_hidden")]
+    else:
+        cases = []
+
+    return run_python_tests(code=req.code, function_name=fn_name, test_cases=cases)
+
+
+@app.post("/api/sessions/{session_id}/submit-code")
+def submit_candidate_code(
+    session_id: str,
+    req: SubmitCodeRequest,
+    candidate: Candidate = Depends(get_current_candidate),
+    db: Session = Depends(get_db),
+):
+    """Evaluates candidate code against all (visible + hidden) sandbox test cases and logs proctoring."""
+    sess = db.query(InterviewSession).filter(
+        InterviewSession.id == session_id,
+        InterviewSession.candidate_id == candidate.id,
+    ).first()
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    agent_sess = session_manager.get(sess.room_name)
+    coding_payload = agent_sess.current_coding_payload if agent_sess else None
+    fn_name = coding_payload.get("function_name") if coding_payload else "solve"
+    all_cases = coding_payload.get("test_cases", []) if coding_payload else []
+
+    if agent_sess and req.proctoring_events:
+        agent_sess.proctoring_events.extend(req.proctoring_events)
+
+    sandbox_result = run_python_tests(code=req.code, function_name=fn_name, test_cases=all_cases)
+    return {
+        "status": "success",
+        "question_id": req.question_id,
+        "sandbox_result": sandbox_result,
+    }
 
 
 @app.get("/api/sessions/{session_id}", response_model=SessionStatusResponse)

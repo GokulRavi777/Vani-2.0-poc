@@ -35,6 +35,11 @@ class Settings:
     PREPARATION_WAIT_SECONDS: float = float(os.getenv("PREPARATION_WAIT_SECONDS", "20.0"))
     CONFIRMATION_TIMEOUT_SECONDS: float = float(os.getenv("CONFIRMATION_TIMEOUT_SECONDS", "20.0"))
 
+    # External Coding Platform MCP Server
+    CODING_PLATFORM_MCP_URL: str = os.getenv("CODING_PLATFORM_MCP_URL", "http://localhost:8100/mcp")
+    CODING_PLATFORM_PUBLIC_URL: str = os.getenv("CODING_PLATFORM_PUBLIC_URL", "http://localhost:8100")
+    CODING_PLATFORM_TIMEOUT_SECONDS: float = float(os.getenv("CODING_PLATFORM_TIMEOUT_SECONDS", "15.0"))
+
     # Supported Skills
     SUPPORTED_SKILLS: list[str] = [
         "Python",

@@ -63,6 +63,22 @@ export const assessmentService = {
     const res = await api.get(`/api/results/${sessionId}`);
     return res.data;
   },
+  runCode: async (sessionId: string, code: string, functionName?: string, testCases?: any[]) => {
+    const res = await api.post(`/api/sessions/${sessionId}/run-code`, {
+      code,
+      function_name: functionName,
+      test_cases: testCases,
+    });
+    return res.data;
+  },
+  submitCode: async (sessionId: string, questionId: string, code: string, proctoringEvents: any[] = []) => {
+    const res = await api.post(`/api/sessions/${sessionId}/submit-code`, {
+      question_id: questionId,
+      code,
+      proctoring_events: proctoringEvents,
+    });
+    return res.data;
+  },
 };
 
 export default api;

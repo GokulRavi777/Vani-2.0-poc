@@ -9,6 +9,7 @@ import {
   Mic, MicOff, PhoneOff, Bot, Radio, Wifi, Volume2, VolumeX,
   User, Sparkles, Clock, AlertCircle, ShieldAlert
 } from 'lucide-react';
+import { SecureCodeEditor, CodingChallengePayload } from '../components/SecureCodeEditor';
 
 interface TranscriptItem {
   id: string;
@@ -34,6 +35,7 @@ export const InterviewPage: React.FC = () => {
   const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState<boolean>(false);
   const [transcriptLogs, setTranscriptLogs] = useState<TranscriptItem[]>([]);
   const [isEnding, setIsEnding] = useState<boolean>(false);
+  const [codingChallenge, setCodingChallenge] = useState<{ questionId: string; payload: CodingChallengePayload } | null>(null);
 
   const audioContainerRef = useRef<HTMLDivElement>(null);
   const transcriptEndRef = useRef<HTMLDivElement>(null);
@@ -144,6 +146,12 @@ export const InterviewPage: React.FC = () => {
             time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
           };
           setTranscriptLogs((prev) => [...prev, newItem]);
+        } else if (data.type === 'question_ui') {
+          if (data.mode === 'coding' && data.payload) {
+            setCodingChallenge({ questionId: data.question_id, payload: data.payload });
+          } else {
+            setCodingChallenge(null);
+          }
         }
       } catch (e) {
         // Non-JSON data or raw bytes
@@ -246,6 +254,48 @@ export const InterviewPage: React.FC = () => {
     };
   }, [sessionId, room, navigate]);
 
+  // Listen for submission completion from the embedded Standalone Coding Platform iframe
+  useEffect(() => {
+    if (!codingChallenge?.payload?.workspace_url || !room) return;
+
+    const handleMessage = async (event: MessageEvent) => {
+      if (event.data?.type !== 'coding_submitted') return;
+      const expectedToken = codingChallenge.payload.challenge_token;
+      if (expectedToken && event.data.challenge_token !== expectedToken) return;
+
+      const sr = event.data.result?.sandbox_result || event.data.result?.evaluation || {};
+      const passed = typeof sr.passed === 'number' ? sr.passed : 0;
+      const total = typeof sr.total === 'number' ? sr.total : 0;
+
+      // Immediately return the candidate to the VANI voice stage & transcript
+      setCodingChallenge(null);
+      setTranscriptLogs((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-${Math.random()}`,
+          sender: 'Candidate',
+          text: `Submitted coding solution for ${codingChallenge.payload.problem_title || 'coding challenge'} (${passed}/${total} tests passed).`,
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        },
+      ]);
+
+      const payload = JSON.stringify({
+        type: 'submit_coding_answer',
+        question_id: codingChallenge.questionId,
+        challenge_token: event.data.challenge_token,
+        sandbox_result: sr,
+        proctoring_events: [],
+      });
+      await room.localParticipant.publishData(
+        new TextEncoder().encode(payload),
+        { reliable: true }
+      );
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [codingChallenge, room]);
+
   const toggleMute = async () => {
     if (!room) return;
     const nextState = !isMicMuted;
@@ -343,73 +393,108 @@ export const InterviewPage: React.FC = () => {
 
       {/* Main Workspace: Left Stage + Right Transcript */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-        {/* Left: Speaker Visualizer & Stage */}
-        <main className="lg:col-span-7 flex flex-col justify-center items-center p-8 relative border-r border-slate-200 bg-white/40">
-          <div className="flex flex-col items-center max-w-sm w-full text-center">
-            {/* Avatar Pulse Rings */}
-            <div className="relative mb-6">
-              <div
-                className={`w-36 h-36 rounded-full overflow-hidden flex items-center justify-center p-3 transition-all duration-300 ${
-                  interviewerSpeaking
-                    ? 'bg-indigo-50 ring-8 ring-indigo-200 shadow-2xl shadow-indigo-100 scale-105 border-2 border-indigo-500'
-                    : candidateSpeaking
-                    ? 'bg-emerald-50 ring-8 ring-emerald-200 shadow-2xl shadow-emerald-100 border-2 border-emerald-500'
-                    : 'bg-white border-2 border-slate-200 shadow-md'
-                }`}
-              >
-                <img
-                  src="/vani-avatar.png"
-                  alt="VANI"
-                  className={`w-full h-full object-contain transition-transform duration-300 ${
-                    interviewerSpeaking
-                      ? 'scale-110 drop-shadow-[0_0_15px_rgba(99,102,241,0.5)]'
-                      : candidateSpeaking
-                      ? 'opacity-80 scale-95'
-                      : 'scale-100 opacity-95'
-                  }`}
+        {/* Left: Speaker Visualizer OR Secured Coding Challenge */}
+        <main className="lg:col-span-7 flex flex-col justify-center items-center p-6 relative border-r border-slate-200 bg-white/40 overflow-hidden">
+          {codingChallenge && sessionId ? (
+            <div className="w-full h-full flex flex-col">
+              {codingChallenge.payload.workspace_url ? (
+                <iframe
+                  src={codingChallenge.payload.workspace_url}
+                  title={codingChallenge.payload.problem_title || 'Coding Challenge'}
+                  className="w-full h-full border-0 rounded-2xl shadow-sm bg-slate-950 min-h-[480px]"
+                  allow="clipboard-read; clipboard-write"
                 />
+              ) : (
+                <SecureCodeEditor
+                  sessionId={sessionId}
+                  questionId={codingChallenge.questionId}
+                  challenge={codingChallenge.payload}
+                  onSubmitted={async (code, sandboxResult, proctoringEvents) => {
+                    if (room) {
+                      const payload = JSON.stringify({
+                        type: 'submit_coding_answer',
+                        question_id: codingChallenge.questionId,
+                        code,
+                        sandbox_result: sandboxResult,
+                        proctoring_events: proctoringEvents,
+                      });
+                      await room.localParticipant.publishData(
+                        new TextEncoder().encode(payload),
+                        { reliable: true }
+                      );
+                    }
+                    setCodingChallenge(null);
+                  }}
+                />
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center max-w-sm w-full text-center">
+              {/* Avatar Pulse Rings */}
+              <div className="relative mb-6">
+                <div
+                  className={`w-36 h-36 rounded-full overflow-hidden flex items-center justify-center p-3 transition-all duration-300 ${
+                    interviewerSpeaking
+                      ? 'bg-indigo-50 ring-8 ring-indigo-200 shadow-2xl shadow-indigo-100 scale-105 border-2 border-indigo-500'
+                      : candidateSpeaking
+                      ? 'bg-emerald-50 ring-8 ring-emerald-200 shadow-2xl shadow-emerald-100 border-2 border-emerald-500'
+                      : 'bg-white border-2 border-slate-200 shadow-md'
+                  }`}
+                >
+                  <img
+                    src="/vani-avatar.png"
+                    alt="VANI"
+                    className={`w-full h-full object-contain transition-transform duration-300 ${
+                      interviewerSpeaking
+                        ? 'scale-110 drop-shadow-[0_0_15px_rgba(99,102,241,0.5)]'
+                        : candidateSpeaking
+                        ? 'opacity-80 scale-95'
+                        : 'scale-100 opacity-95'
+                    }`}
+                  />
+                </div>
+
+                {interviewerSpeaking && (
+                  <div className="absolute -inset-4 rounded-full border-2 border-indigo-400/50 animate-ping pointer-events-none" />
+                )}
+                {candidateSpeaking && (
+                  <div className="absolute -inset-4 rounded-full border-2 border-emerald-400/50 animate-ping pointer-events-none" />
+                )}
               </div>
 
-              {interviewerSpeaking && (
-                <div className="absolute -inset-4 rounded-full border-2 border-indigo-400/50 animate-ping pointer-events-none" />
-              )}
-              {candidateSpeaking && (
-                <div className="absolute -inset-4 rounded-full border-2 border-emerald-400/50 animate-ping pointer-events-none" />
-              )}
+              {/* Speaking Status Caption */}
+              <h3 className="text-xl font-bold text-slate-900 tracking-tight">
+                {interviewerSpeaking
+                  ? 'Vani is speaking...'
+                  : candidateSpeaking
+                  ? 'Candidate is speaking...'
+                  : 'Listening for candidate responses...'}
+              </h3>
+
+              <p className="text-xs text-slate-500 mt-2 max-w-xs leading-relaxed">
+                Speak naturally through your microphone. VANI listens in real-time and adapts to clarifications.
+              </p>
+
+              {/* Dynamic Sound Wave Visualizer */}
+              <div className="flex items-center justify-center gap-1.5 h-10 mt-6">
+                {[35, 65, 95, 55, 80, 45, 90, 60, 30].map((h, i) => (
+                  <span
+                    key={i}
+                    style={{
+                      height: interviewerSpeaking || candidateSpeaking ? `${h}%` : '20%',
+                    }}
+                    className={`w-1.5 rounded-full transition-all duration-150 ${
+                      interviewerSpeaking
+                        ? 'bg-indigo-600'
+                        : candidateSpeaking
+                        ? 'bg-emerald-600'
+                        : 'bg-slate-300'
+                    }`}
+                  />
+                ))}
+              </div>
             </div>
-
-            {/* Speaking Status Caption */}
-            <h3 className="text-xl font-bold text-slate-900 tracking-tight">
-              {interviewerSpeaking
-                ? 'Vani is speaking...'
-                : candidateSpeaking
-                ? 'Candidate is speaking...'
-                : 'Listening for candidate responses...'}
-            </h3>
-
-            <p className="text-xs text-slate-500 mt-2 max-w-xs leading-relaxed">
-              Speak naturally through your microphone. VANI listens in real-time and adapts to clarifications.
-            </p>
-
-            {/* Dynamic Sound Wave Visualizer */}
-            <div className="flex items-center justify-center gap-1.5 h-10 mt-6">
-              {[35, 65, 95, 55, 80, 45, 90, 60, 30].map((h, i) => (
-                <span
-                  key={i}
-                  style={{
-                    height: interviewerSpeaking || candidateSpeaking ? `${h}%` : '20%',
-                  }}
-                  className={`w-1.5 rounded-full transition-all duration-150 ${
-                    interviewerSpeaking
-                      ? 'bg-indigo-600'
-                      : candidateSpeaking
-                      ? 'bg-emerald-600'
-                      : 'bg-slate-300'
-                  }`}
-                />
-              ))}
-            </div>
-          </div>
+          )}
         </main>
 
         {/* Right: Live Transcript View */}

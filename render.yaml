@@ -29,8 +29,24 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-2.5-flash-lite
+      - key: CODING_PLATFORM_MCP_URL
+        sync: false
 
-  # 2. React Candidate Portal (100% Free Static Site)
+  # 2. Standalone Coding Platform + MCP Server (Free Web Service)
+  - type: web
+    name: vani-coding-platform
+    runtime: docker
+    dockerfilePath: ./Dockerfile.coding_platform
+    plan: free
+    region: oregon
+    healthCheckPath: /api/health
+    envVars:
+      - key: CODING_DATABASE_URL
+        value: sqlite:///./coding_platform.db
+      - key: CODING_PLATFORM_PUBLIC_URL
+        sync: false
+
+  # 3. React Candidate Portal (100% Free Static Site)
   - type: web
     name: vani-frontend
     runtime: static

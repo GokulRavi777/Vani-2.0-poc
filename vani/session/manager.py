@@ -12,6 +12,9 @@ class SessionState:
     current_question_text: Optional[str] = None
     current_question_topic: Optional[str] = None
     current_expected_concepts: List[str] = field(default_factory=list)
+    current_question_mode: str = "voice"  # "voice" | "coding"
+    current_coding_payload: Optional[Dict[str, Any]] = None
+    proctoring_events: List[Dict[str, Any]] = field(default_factory=list)
     
     # Strict Question Limits & Universal Countdown
     primary_question_count: int = 0

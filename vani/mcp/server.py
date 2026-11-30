@@ -531,6 +531,97 @@ async def aget_next_question(session_id: str, skill: Optional[str] = None, sub_s
     )
     return _finalize_generated_question(session, ctx, llm_result)
 
+
+async def aget_coding_question(session_id: str, skill: Optional[str] = None, sub_skill: Optional[str] = None) -> Dict[str, Any]:
+    """Generates a structured Python coding challenge with starter code and sandbox test cases."""
+    session = session_manager.get_or_create(session_id)
+    target_skill = skill or session.selected_skill or "Python"
+    target_sub_skill = sub_skill or session.selected_sub_skill or target_skill
+
+    prompt = (
+        f"Generate ONE concise coding challenge for a live technical interview in {target_skill} ({target_sub_skill}).\n"
+        "The candidate must write a single Python function that can be tested automatically with JSON-serializable arguments.\n"
+        f"Previously asked: {session.presented_questions or 'None'}\n"
+        "Return ONLY valid JSON with this exact schema:\n"
+        "{\n"
+        '  "problem_title": "Short title",\n'
+        '  "problem_statement": "Clear problem description with input/output format (2-3 sentences).",\n'
+        '  "function_name": "solve",\n'
+        '  "starter_code": "def solve(nums):\\n    # Write your solution here\\n    pass\\n",\n'
+        '  "test_cases": [\n'
+        '    {"args": [[1, 2, 3]], "expected": 6, "description": "Basic case", "is_hidden": false},\n'
+        '    {"args": [[]], "expected": 0, "description": "Empty input", "is_hidden": false},\n'
+        '    {"args": [[-1, 5, 2]], "expected": 6, "description": "Negative values", "is_hidden": true}\n'
+        '  ],\n'
+        '  "expected_concepts": ["iteration", "edge cases", "time complexity"]\n'
+        "}"
+    )
+    res = await model_service.invoke_json(
+        prompt,
+        system_prompt="You are a senior technical interviewer creating a fair 5-minute coding exercise.",
+    )
+    if (
+        not res.get("error")
+        and res.get("problem_title")
+        and res.get("problem_statement")
+        and res.get("function_name")
+        and res.get("starter_code")
+        and isinstance(res.get("test_cases"), list)
+        and len(res["test_cases"]) >= 2
+    ):
+        q_id = f"{target_skill.lower()}_code_{uuid.uuid4().hex[:8]}"
+        return {
+            "status": "success",
+            "source": "db_prompt_coding_llm",
+            "question": {
+                "id": q_id,
+                "skill": target_skill,
+                "topic": f"Coding: {res['problem_title']}",
+                "subtopic": target_sub_skill,
+                "difficulty": "Intermediate",
+                "question_text": res["problem_statement"],
+                "expected_concepts": res.get("expected_concepts") or ["correctness", "edge cases"],
+                "question_type": "implementation",
+                "coding_payload": {
+                    "problem_title": res["problem_title"],
+                    "problem_statement": res["problem_statement"],
+                    "language": "python",
+                    "function_name": res["function_name"],
+                    "starter_code": res["starter_code"],
+                    "test_cases": res["test_cases"],
+                },
+            },
+        }
+
+    # Deterministic fallback coding challenge
+    q_id = f"{target_skill.lower()}_code_fb_{uuid.uuid4().hex[:6]}"
+    return {
+        "status": "success",
+        "source": "coding_fallback",
+        "question": {
+            "id": q_id,
+            "skill": target_skill,
+            "topic": "Coding: Two Sum Indices",
+            "subtopic": target_sub_skill,
+            "difficulty": "Intermediate",
+            "question_text": "Given a list of integers nums and an integer target, return a list of the two indices whose values add up to target.",
+            "expected_concepts": ["hash map", "O(n) lookup", "index tracking"],
+            "question_type": "implementation",
+            "coding_payload": {
+                "problem_title": "Two Sum Indices",
+                "problem_statement": "Write a function two_sum(nums, target) that returns a list of two indices [i, j] (i < j) such that nums[i] + nums[j] == target. Return [] if no pair exists.",
+                "language": "python",
+                "function_name": "two_sum",
+                "starter_code": "def two_sum(nums, target):\n    # Write your solution here\n    pass\n",
+                "test_cases": [
+                    {"args": [[2, 7, 11, 15], 9], "expected": [0, 1], "description": "Standard pair", "is_hidden": False},
+                    {"args": [[3, 2, 4], 6], "expected": [1, 2], "description": "Non-zero start", "is_hidden": False},
+                    {"args": [[1, 2, 3], 10], "expected": [], "description": "No valid pair", "is_hidden": True},
+                ],
+            },
+        },
+    }
+
 @mcp_server.tool()
 def save_interview_response(session_id: str, question_id: str, answer_text: str, concepts_identified: Optional[List[str]] = None, missing_concepts: Optional[List[str]] = None) -> Dict[str, Any]:
     """Saves candidate answer and identified concepts to in-memory session memory.
