@@ -9,7 +9,9 @@ from vani.mcp.skill_prompt_repo import (
     get_skill_prompt_from_db,
 )
 from vani.llm.model import model_service
-from vani.llm.question_generator import QuestionValidator
+from vani.llm.question_generator import QuestionValidator, question_generator
+from vani.llm.question_planner import question_planner
+from vani.schemas.question_contracts import QuestionFlavorEnum
 from config.settings import settings
 
 logger = logging.getLogger("vani.mcp.server")
@@ -529,6 +531,82 @@ async def aget_next_question(session_id: str, skill: Optional[str] = None, sub_s
         system_prompt=ctx["record"]["system_prompt"],
     )
     return _finalize_generated_question(session, ctx, llm_result)
+
+
+async def aget_planned_question(
+    session_id: str,
+    skill: Optional[str] = None,
+    sub_skill: Optional[str] = None,
+    allowed_flavors: Optional[List[QuestionFlavorEnum]] = None,
+    is_final_coding_slot: bool = False,
+) -> Dict[str, Any]:
+    """Plans a question flavor via QuestionPlanner and generates a validated structured record."""
+    session = session_manager.get_or_create(session_id)
+    target_skill = skill or session.selected_skill
+    target_sub_skill = sub_skill or session.selected_sub_skill
+    if not target_skill:
+        return {
+            "status": "error",
+            "message": "No skill selected for this session. Please select a skill first.",
+        }
+
+    ctx, err = _prepare_prompt_inputs(session, target_skill, sub_skill=target_sub_skill)
+    if err:
+        return err
+
+    record_meta = ctx["record"]
+    topics = record_meta["topics"] or [record_meta["sub_skill"]]
+    remaining = session.max_primary_questions - session.primary_question_count
+
+    plan = await question_planner.plan_next_question(
+        skill=record_meta["mother_skill"],
+        subskill=record_meta["sub_skill"],
+        deterministic_topic=ctx["topic"],
+        available_topics=topics,
+        difficulty=ctx["difficulty"],
+        previously_asked_questions=ctx["prior_texts"],
+        previously_used_flavors=session.used_flavors,
+        concepts_explored=session.concepts_mentioned,
+        previous_performance_summary=session.get_qa_context_summary(),
+        remaining_primary_allowance=remaining,
+        allowed_flavors=allowed_flavors,
+        is_final_coding_slot=is_final_coding_slot,
+    )
+
+    gen_record = await question_generator.generate_question_by_plan(
+        session,
+        plan,
+        db_few_shot_prompt=record_meta.get("few_shot_prompt", ""),
+        system_prompt=record_meta.get("system_prompt"),
+    )
+    cand = gen_record.to_candidate_payload()
+    content_dict = cand.question_content.model_dump()
+    spoken_text = (
+        content_dict.get("spoken_prompt")
+        or content_dict.get("prompt_text")
+        or content_dict.get("problem_statement")
+        or ""
+    )
+
+    return {
+        "status": "success",
+        "source": "dynamic_flavor_planner",
+        "plan": plan.model_dump(),
+        "candidate_payload": cand.model_dump(),
+        "server_metadata": gen_record.server_metadata.model_dump(),
+        "question": {
+            "id": cand.question_id,
+            "flavor": cand.flavor,
+            "skill": cand.skill,
+            "topic": cand.topic,
+            "subtopic": cand.subskill or cand.topic,
+            "difficulty": cand.difficulty,
+            "question_text": spoken_text,
+            "expected_concepts": gen_record.server_metadata.expected_concepts,
+            "question_type": "conceptual" if cand.flavor == "conceptual" else "scenario" if cand.flavor == "scenario_based" else "implementation",
+        },
+        "remaining_primary_allowance": remaining,
+    }
 
 
 async def aget_coding_question(session_id: str, skill: Optional[str] = None, sub_skill: Optional[str] = None) -> Dict[str, Any]:

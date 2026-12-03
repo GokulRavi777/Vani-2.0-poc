@@ -92,6 +92,13 @@ class SubmitCodeRequest(BaseModel):
     proctoring_events: List[Dict[str, Any]] = []
 
 
+class SubmitAnswerRequest(BaseModel):
+    question_id: str
+    flavor: str
+    candidate_response: Dict[str, Any]
+    submission_id: Optional[str] = None
+
+
 class AssessmentResultResponse(BaseModel):
     session_id: str
     candidate_id: str

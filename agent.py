@@ -183,15 +183,10 @@ async def entrypoint(ctx: JobContext) -> None:
         participant = await ctx.wait_for_participant()
         logger.info(f"Candidate participant '{participant.identity}' joined room {session_id}.")
 
-        # 3. Synchronize session status in SQLite database to IN_PROGRESS
+        # 3. Synchronize session status in database to IN_PROGRESS via SessionService (non-blocking)
         try:
-            from backend.app.database import SessionLocal
-            from backend.app.models import InterviewSession
-            with SessionLocal() as db:
-                db_sess = db.query(InterviewSession).filter(InterviewSession.id == session_id).first()
-                if db_sess and db_sess.session_status in ["CREATED", "CONNECTING"]:
-                    db_sess.session_status = "IN_PROGRESS"
-                    db.commit()
+            from vani.session.service import session_service
+            await asyncio.to_thread(session_service.mark_session_in_progress, session_id)
         except Exception as db_err:
             logger.warning(f"Failed to update session status to IN_PROGRESS in DB: {db_err}")
 
@@ -219,6 +214,64 @@ async def entrypoint(ctx: JobContext) -> None:
                 cur_sess.current_coding_payload["latest_run_result"] = msg.get("run_result") or {}
                 return
 
+            if msg.get("type") == "submit_structured_answer":
+                async def _handle_structured_submit():
+                    try:
+                        from vani.graph.workflow import interview_engine
+                        from vani.llm.answer_evaluator import answer_evaluator
+
+                        cur_sess = session_manager.get_or_create(session_id)
+                        llm_adapter.cancel_answer_timer()
+                        q_id = str(msg.get("question_id") or cur_sess.current_question_id or "")
+                        flavor = str(msg.get("flavor") or cur_sess.current_question_flavor or "conceptual")
+                        sub_id = msg.get("submission_id")
+                        cand_resp = msg.get("candidate_response") or {}
+
+                        sub = await answer_evaluator.submit_and_evaluate(
+                            cur_sess,
+                            question_id=q_id,
+                            flavor=flavor,  # type: ignore[arg-type]
+                            candidate_response=cand_resp,
+                            submission_id=sub_id,
+                        )
+                        if sub.validation_status == "INVALID":
+                            logger.warning("Invalid structured submission for %s: %s", session_id, sub.validation_errors)
+                            return
+
+                        summary_utterance = f"[Structured Submission] Question={q_id} Flavor={flavor}"
+                        reply = await interview_engine.handle_candidate_utterance(session_id, summary_utterance)
+                        if ctx.room and ctx.room.local_participant:
+                            t_payload = json.dumps({"type": "transcript", "sender": "Vani", "text": reply}).encode("utf-8")
+                            await ctx.room.local_participant.publish_data(t_payload, reliable=True)
+                            ui_payload = json.dumps({
+                                "type": "question_ui",
+                                "mode": cur_sess.current_question_mode,
+                                "flavor": cur_sess.current_question_flavor,
+                                "question_id": cur_sess.current_question_id,
+                                "is_completed": cur_sess.is_completed,
+                                "session_status": cur_sess.session_status,
+                                "question_payload": cur_sess.current_question_payload,
+                                "payload": None,
+                            }).encode("utf-8")
+                            await ctx.room.local_participant.publish_data(ui_payload, reliable=True)
+                        await session.say(reply)
+
+                        if cur_sess.is_completed or cur_sess.is_terminated() or cur_sess.cleanup_completed:
+                            from vani.session.persistence import persist_session_evaluation
+                            cur_sess.finalize_assessment()
+                            await asyncio.to_thread(persist_session_evaluation, cur_sess)
+                            cur_sess.final_response_delivered = True
+                            words = len((reply or "").split())
+                            delay = max(3.0, min(8.0, (words / 2.5) + 1.0))
+                            await asyncio.sleep(delay)
+                            if ctx.room:
+                                await ctx.room.disconnect()
+                    except Exception as exc:
+                        logger.error(f"Error handling submit_structured_answer for {session_id}: {exc}", exc_info=True)
+
+                asyncio.create_task(_handle_structured_submit())
+                return
+
             if msg.get("type") == "submit_coding_answer":
                 async def _handle_coding_submit():
                     try:
@@ -226,9 +279,10 @@ async def entrypoint(ctx: JobContext) -> None:
                         from vani.mcp.client import mcp_client
 
                         cur_sess = session_manager.get_or_create(session_id)
-                        agent_llm.cancel_answer_timer()
+                        llm_adapter.cancel_answer_timer()
                         cur_sess.current_question_mode = "voice"
                         cur_sess.current_coding_payload = None
+                        cur_sess.current_question_payload = None
                         challenge_token = msg.get("challenge_token")
                         sr = msg.get("sandbox_result") or {}
                         code_str = msg.get("code") or ""

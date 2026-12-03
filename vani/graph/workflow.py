@@ -1,153 +1,184 @@
+"""
+Authoritative LangGraph Orchestration Workflow for VANI 2.0.
+
+All node-to-node transitions execute through compiled graph edges.
+PostgreSQL/SQLite via SessionService is the authoritative domain state;
+MemorySaver is used strictly as an orchestration aid validated against
+authoritative DB version on each turn.
+"""
+
 import asyncio
 import logging
-from typing import Dict, Any, Optional
-from langgraph.graph import StateGraph, START, END
+import uuid
+from typing import Any, Dict, Optional
+
 from langgraph.checkpoint.memory import MemorySaver
-from vani.graph.state import InterviewState
+from langgraph.graph import END, START, StateGraph
+
 from vani.graph.nodes import (
-    greeting_node,
-    readiness_node,
-    onboarding_node,
-    preparation_wait_node,
-    stage1_termination_node,
-    question_delivery_node,
+    answer_commitment_node,
     answer_processing_node,
-    stage2_follow_up_node,
-    repeat_node,
-    pause_node,
-    resume_node,
-    skill_switch_node,
-    remaining_questions_node,
+    answer_timeout_node,
+    ask_clarification_node,
     ask_skip_confirmation_node,
     classify_skip_preference_node,
-    ask_clarification_node,
-    route_after_q3_node,
-    example_clarification_node,
-    correction_node,
-    recovery_node,
     conclusion_node,
+    correction_node,
+    example_clarification_node,
     finalization_node,
-    next_question_node,
+    follow_up_request_node,
+    greeting_node,
+    onboarding_node,
+    pause_node,
+    preparation_wait_node,
+    question_assignment_node,
+    question_delivery_node,
+    question_request_node,
+    readiness_node,
+    recovery_node,
+    remaining_questions_node,
+    repeat_node,
+    resume_node,
+    route_after_q3_node,
+    skill_switch_node,
+    stage1_termination_node,
     voluntary_termination_node,
 )
-from vani.session.manager import session_manager
+from vani.graph.state import InterviewState
 from vani.guardrails.engine import guardrails
+from vani.session.manager import session_manager
+from vani.session.recovery import recovery_coordinator
+from vani.session.schemas import SessionSnapshot
+from vani.session.service import session_service
 
 logger = logging.getLogger("vani.graph.workflow")
 
+
+def _sync_legacy_cache(snap: SessionSnapshot) -> None:
+    """Keeps the in-memory SessionState cache aligned with authoritative DB snapshot."""
+    sess = session_manager.get_or_create(snap.session_id)
+    sess.selected_skill = snap.selected_skill
+    sess.selected_sub_skill = snap.selected_sub_skill
+    sess.current_question_id = snap.current_question_id
+    sess.primary_question_count = snap.primary_question_count
+    sess.max_primary_questions = snap.max_primary_questions
+    sess.follow_up_count_for_current_question = snap.follow_up_count_for_current_question
+    sess.max_follow_ups_per_question = snap.max_follow_ups_per_question
+    sess.current_state = snap.current_stage
+    sess.previous_state = snap.previous_state
+    sess.is_paused = snap.is_paused
+    sess.is_completed = snap.is_completed
+    sess.session_status = snap.session_status
+    sess.terminal_outcome = snap.terminal_outcome
+    sess.termination_reason = snap.termination_reason
+    sess.off_topic_count = snap.off_topic_count
+    sess.warning_level = snap.warning_level
+    sess.readiness_status = snap.readiness_status
+    sess.wait_reason = snap.wait_reason
+    sess.wait_started_at = snap.wait_started_at
+    sess.clarification_count = snap.clarification_count
+    sess.question_visit_mode = snap.question_visit_mode
+    sess.last_agent_utterance = snap.last_agent_utterance
+    sess.revisit_queue = snap.revisit_queue
+    sess.skipped_question_ids = snap.skipped_question_ids
+    sess.revisited_question_ids = snap.revisited_question_ids
+    sess.used_flavors = snap.used_flavors
+    sess.concepts_mentioned = snap.concepts_mentioned
+    sess.unclear_or_missing_concepts = snap.unclear_or_missing_concepts
+    sess.presented_questions = snap.presented_question_ids
+    if snap.active_question:
+        aq = snap.active_question
+        sess.current_question_text = aq.question_text
+        sess.current_question_topic = aq.topic
+        sess.current_question_flavor = aq.flavor
+        sess.current_question_payload = aq.candidate_payload
+        sess.current_expected_concepts = aq.server_metadata.get("expected_concepts", [])
+        if aq.question_type == "CODING" or aq.flavor == "practical_coding":
+            sess.current_question_mode = "coding"
+            sess.current_coding_payload = aq.candidate_payload.get("coding_payload") or aq.candidate_payload.get("question_content")
+        else:
+            sess.current_question_mode = "voice"
+            sess.current_coding_payload = None
+    else:
+        sess.current_question_mode = "voice"
+        sess.current_coding_payload = None
+        sess.current_question_payload = None
+
+
+# ---------------------------------------------------------------------------
+# Compiled Edge Routers
+# ---------------------------------------------------------------------------
+
 def route_from_start(state: InterviewState) -> str:
-    """Routes directly from START without an artificial dispatch_turn node."""
-    session_id = state.get("session_id", "default")
-    session = session_manager.get_or_create(session_id)
-    curr = session.current_state
+    action = state.get("current_action")
+    if action in ("question_delivery", "answer_timeout", "recovery"):
+        return action
+
+    snap_raw = state.get("snapshot") or {}
+    curr = snap_raw.get("current_stage") or state.get("current_state", "GREETING")
+    is_paused = bool(snap_raw.get("is_paused", state.get("is_paused", False)))
+    is_terminal = bool(snap_raw.get("is_terminal", False))
+    primary_count = int(snap_raw.get("primary_question_count", state.get("primary_question_count", 0)))
     utterance = (state.get("candidate_utterance") or "").strip()
 
-    if session.is_paused:
-        return "answer_processing"
-
-    if curr == "CONCLUSION":
-        return "conclusion"
-
-    if curr in ["COMPLETED", "TERMINATED", "CLOSED"] or session.is_completed:
+    if is_terminal:
         return END
-
-    if session.primary_question_count > 0:
+    if is_paused:
+        return "answer_processing"
+    if primary_count > 0:
         if curr == "SKIP_CONFIRMATION":
             return "classify_skip_preference"
         return "answer_processing"
-
     if curr == "GREETING" and not utterance:
         return "greeting"
-    if curr in [
-        "GREETING",
-        "READINESS_CHECK",
-        "INITIALIZATION",
-        "AWAITING_CANDIDATE",
-        "PREPARATION_WAIT",
-        "READINESS_CONFIRMATION",
-    ]:
-        return "readiness"
-
-    return END
+    return "readiness"
 
 
 def route_after_readiness(state: InterviewState) -> str:
-    """Routes Stage 1 readiness outcome to explicit Stage 1/2 nodes."""
     route = state.get("stage_1_route", "end")
-    if route == "question_delivery":
-        return "question_delivery"
-    if route == "onboarding":
-        return "onboarding"
-    if route == "preparation_wait":
-        return "preparation_wait"
-    if route == "termination":
-        return "termination"
-    if route == "voluntary_termination":
-        return "voluntary_termination"
+    if route in (
+        "onboarding",
+        "preparation_wait",
+        "question_request",
+        "pause",
+        "resume",
+        "termination",
+        "voluntary_termination",
+    ):
+        return route
     return END
 
-def route_after_skip_classification(state: InterviewState) -> str:
-    """Routes after candidate clarifies their skip preference."""
-    if state.get("agent_response"):
-        return END
-    pref = state.get("skip_preference")
-    retry = state.get("clarification_retry_count", 0)
-    if pref == "UNCLEAR" and retry <= 1:
-        return "ask_clarification"
-    if state.get("current_state") == "ROUTE_AFTER_Q3":
-        return "route_after_q3"
-    return "question_delivery"
 
-def route_after_answer(state: InterviewState) -> str:
-    """Routes Stage 2 answer_processing outcome via real LangGraph edges."""
+def route_after_next_action(state: InterviewState) -> str:
+    nxt = state.get("next_action")
+    if not nxt or nxt == "end":
+        return END
+    return nxt
+
+
+def route_after_stage2(state: InterviewState) -> str:
     route = state.get("stage_2_route")
-    if route:
-        return END if route == "end" else route
-    if state.get("agent_response"):
+    if not route or route == "end":
         return END
-    if state.get("termination_reason") == "TERMINATED_BY_CANDIDATE":
-        return "voluntary_termination"
-    if state.get("current_state") == "TERMINATED" or state.get("termination_reason"):
-        return "termination"
-    if state.get("is_completed"):
-        return "conclusion"
-    return END
-
-def route_after_q3(state: InterviewState) -> str:
-    """Routes after primary Q3 is completed (checks pending revisits)."""
-    if state.get("agent_response"):
-        return END
-    if state.get("revisit_queue") and not state.get("q2_revisit_completed"):
-        return "question_delivery"
-    return "conclusion"
-
-
-def _stop_if_responded(next_node: str):
-    """Returns END once a node has produced agent_response; otherwise documents flowchart transition."""
-    def _router(state: InterviewState) -> str:
-        if state.get("agent_response"):
-            return END
-        return next_node
-    return _router
+    return route
 
 
 def create_interview_graph() -> StateGraph:
-    """Builds the authoritative LangGraph StateGraph for VANI 2.0 as a vertical top-down flowchart."""
     graph = StateGraph(InterviewState)
 
-    # ---------------------------------------------------------
-    # 1. Register Nodes (Grouped by Stage)
-    # ---------------------------------------------------------
-    # Stage 1: Onboarding & Readiness
+    # Stage 1
     graph.add_node("greeting", greeting_node)
     graph.add_node("readiness", readiness_node)
     graph.add_node("onboarding", onboarding_node)
     graph.add_node("preparation_wait", preparation_wait_node)
 
-    # Stage 2: Question Loop & Turn Controls
+    # Stage 2: Question Lifecycle & Orchestration
+    graph.add_node("question_request", question_request_node)
+    graph.add_node("question_assignment", question_assignment_node)
     graph.add_node("question_delivery", question_delivery_node)
     graph.add_node("answer_processing", answer_processing_node)
-    graph.add_node("follow_up", stage2_follow_up_node)
+    graph.add_node("answer_commitment", answer_commitment_node)
+    graph.add_node("follow_up_request", follow_up_request_node)
     graph.add_node("repeat", repeat_node)
     graph.add_node("example_clarification", example_clarification_node)
     graph.add_node("remaining_questions", remaining_questions_node)
@@ -160,16 +191,15 @@ def create_interview_graph() -> StateGraph:
     graph.add_node("classify_skip_preference", classify_skip_preference_node)
     graph.add_node("ask_clarification", ask_clarification_node)
     graph.add_node("route_after_q3", route_after_q3_node)
+    graph.add_node("answer_timeout", answer_timeout_node)
 
-    # Stage 3: Conclusion, Termination & Persistence
+    # Stage 3: Terminal & Finalization
     graph.add_node("termination", stage1_termination_node)
     graph.add_node("voluntary_termination", voluntary_termination_node)
     graph.add_node("conclusion", conclusion_node)
     graph.add_node("finalization", finalization_node)
 
-    # ---------------------------------------------------------
-    # 2. Top-Down Entry Routing (START -> Stage 1 / 2 / 3)
-    # ---------------------------------------------------------
+    # Entry routing
     graph.add_conditional_edges(
         START,
         route_from_start,
@@ -178,26 +208,24 @@ def create_interview_graph() -> StateGraph:
             "readiness": "readiness",
             "answer_processing": "answer_processing",
             "classify_skip_preference": "classify_skip_preference",
-            "conclusion": "conclusion",
+            "question_delivery": "question_delivery",
+            "answer_timeout": "answer_timeout",
+            "recovery": "recovery",
             END: END,
         },
     )
 
-    # ---------------------------------------------------------
-    # 3. Stage 1 Flow: Greeting -> Readiness -> Question Delivery
-    # ---------------------------------------------------------
-    graph.add_conditional_edges(
-        "greeting",
-        _stop_if_responded("readiness"),
-        {"readiness": "readiness", END: END},
-    )
+    # Stage 1 edges
+    graph.add_edge("greeting", END)
     graph.add_conditional_edges(
         "readiness",
         route_after_readiness,
         {
             "onboarding": "onboarding",
             "preparation_wait": "preparation_wait",
-            "question_delivery": "question_delivery",
+            "question_request": "question_request",
+            "pause": "pause",
+            "resume": "resume",
             "termination": "termination",
             "voluntary_termination": "voluntary_termination",
             END: END,
@@ -206,19 +234,35 @@ def create_interview_graph() -> StateGraph:
     graph.add_edge("onboarding", END)
     graph.add_edge("preparation_wait", END)
 
-    # ---------------------------------------------------------
-    # 4. Stage 2 Flow: Question Delivery -> Answer Processing
-    # ---------------------------------------------------------
+    # Question Lifecycle edges (Request -> Assignment -> Delivery)
+    graph.add_conditional_edges(
+        "question_request",
+        route_after_next_action,
+        {
+            "question_assignment": "question_assignment",
+            "route_after_q3": "route_after_q3",
+            END: END,
+        },
+    )
+    graph.add_edge("question_assignment", "question_delivery")
     graph.add_conditional_edges(
         "question_delivery",
-        _stop_if_responded("answer_processing"),
-        {"answer_processing": "answer_processing", END: END},
+        route_after_next_action,
+        {
+            "conclusion": "conclusion",
+            END: END,
+        },
     )
+
+    # Answer Processing & Commitment edges
     graph.add_conditional_edges(
         "answer_processing",
-        route_after_answer,
+        route_after_stage2,
         {
-            "follow_up": "follow_up",
+            "answer_commitment": "answer_commitment",
+            "question_request": "question_request",
+            "route_after_q3": "route_after_q3",
+            "follow_up_request": "follow_up_request",
             "repeat": "repeat",
             "example_clarification": "example_clarification",
             "remaining_questions": "remaining_questions",
@@ -228,56 +272,49 @@ def create_interview_graph() -> StateGraph:
             "pause": "pause",
             "resume": "resume",
             "skip": "ask_skip_confirmation",
-            "question_delivery": "question_delivery",
-            "route_after_q3": "route_after_q3",
             "termination": "termination",
             "voluntary_termination": "voluntary_termination",
             "conclusion": "conclusion",
             END: END,
         },
     )
-
-    # Pause -> Resume sub-flow
     graph.add_conditional_edges(
-        "pause",
-        _stop_if_responded("resume"),
-        {"resume": "resume", END: END},
+        "answer_commitment",
+        route_after_stage2,
+        {
+            "follow_up_request": "follow_up_request",
+            "question_request": "question_request",
+            "route_after_q3": "route_after_q3",
+            "conclusion": "conclusion",
+            END: END,
+        },
     )
-    graph.add_edge("resume", END)
+    graph.add_edge("follow_up_request", END)
+    graph.add_edge("correction", "answer_processing")
 
-    # Skip & FIFO Revisit sub-flow
+    # Skip & Revisit edges
     graph.add_conditional_edges(
         "ask_skip_confirmation",
-        _stop_if_responded("classify_skip_preference"),
-        {"classify_skip_preference": "classify_skip_preference", END: END},
+        route_after_stage2,
+        {"route_after_q3": "route_after_q3", END: END},
     )
     graph.add_conditional_edges(
         "classify_skip_preference",
-        route_after_skip_classification,
+        route_after_stage2,
         {
+            "pause": "pause",
+            "voluntary_termination": "voluntary_termination",
             "ask_clarification": "ask_clarification",
-            "question_delivery": "question_delivery",
+            "question_request": "question_request",
             "route_after_q3": "route_after_q3",
             END: END,
         },
     )
     graph.add_edge("ask_clarification", END)
 
-    # In-turn Stage 2 helpers
-    graph.add_edge("follow_up", END)
-    graph.add_edge("repeat", END)
-    graph.add_edge("example_clarification", END)
-    graph.add_edge("remaining_questions", END)
-    graph.add_edge("correction", END)
-    graph.add_edge("skill_switch", END)
-    graph.add_edge("recovery", END)
-
-    # ---------------------------------------------------------
-    # 5. Stage 3 Flow: Exit Check -> Conclusion / Termination -> Finalization -> END
-    # ---------------------------------------------------------
     graph.add_conditional_edges(
         "route_after_q3",
-        route_after_q3,
+        route_after_next_action,
         {
             "question_delivery": "question_delivery",
             "conclusion": "conclusion",
@@ -285,47 +322,53 @@ def create_interview_graph() -> StateGraph:
         },
     )
     graph.add_conditional_edges(
-        "termination",
-        _stop_if_responded("finalization"),
-        {"finalization": "finalization", END: END},
+        "answer_timeout",
+        route_after_next_action,
+        {
+            "question_request": "question_request",
+            "route_after_q3": "route_after_q3",
+            END: END,
+        },
     )
-    graph.add_conditional_edges(
-        "voluntary_termination",
-        _stop_if_responded("finalization"),
-        {"finalization": "finalization", END: END},
-    )
-    graph.add_conditional_edges(
-        "conclusion",
-        _stop_if_responded("finalization"),
-        {"finalization": "finalization", END: END},
-    )
+
+    # Helper terminal edges
+    graph.add_edge("repeat", END)
+    graph.add_edge("example_clarification", END)
+    graph.add_edge("remaining_questions", END)
+    graph.add_edge("skill_switch", END)
+    graph.add_edge("recovery", END)
+    graph.add_edge("pause", END)
+    graph.add_edge("resume", END)
+
+    # Stage 3: Finalization is NEVER bypassed
+    graph.add_edge("termination", "finalization")
+    graph.add_edge("voluntary_termination", "finalization")
+    graph.add_edge("conclusion", "finalization")
     graph.add_edge("finalization", END)
 
     return graph
 
 
 def compile_interview_graph(custom_checkpointer: Optional[Any] = None) -> Any:
-    """Compiles the VANI 2.0 StateGraph with an optional LangGraph checkpointer."""
     workflow = create_interview_graph()
     if custom_checkpointer is not None:
         return workflow.compile(checkpointer=custom_checkpointer)
     return workflow.compile()
 
 
-# Compiled authoritative interview graph with memory checkpointer
+# MemorySaver is used as an orchestration aid; PostgreSQL/SQLite via SessionService is authoritative.
 checkpointer = MemorySaver()
 interview_graph = compile_interview_graph(custom_checkpointer=checkpointer)
 
 
 class InterviewEngine:
-    """Session-aware interviewer orchestrator that drives LangGraph turns with per-session locking and recovery."""
+    """Turn orchestrator synchronizing per-session locks, authoritative DB snapshots, and LangGraph."""
 
     def __init__(self) -> None:
         self.graph = interview_graph
         self._session_locks: Dict[str, asyncio.Lock] = {}
 
     def _get_session_lock(self, session_id: str) -> asyncio.Lock:
-        """Returns a per-session asyncio.Lock to serialize concurrent turns and timeouts."""
         if not session_id or not session_id.strip():
             raise ValueError("session_id must be a non-empty string")
         if session_id not in self._session_locks:
@@ -333,7 +376,6 @@ class InterviewEngine:
         return self._session_locks[session_id]
 
     def cleanup_session_thread(self, session_id: str) -> None:
-        """Releases in-memory lock and checkpointer state for a concluded session."""
         self._session_locks.pop(session_id, None)
         if hasattr(checkpointer, "delete_thread"):
             try:
@@ -341,198 +383,133 @@ class InterviewEngine:
             except Exception as exc:
                 logger.debug("Checkpointer cleanup skipped for %s: %s", session_id, exc)
 
+    async def _load_authoritative_snapshot(self, session_id: str) -> SessionSnapshot:
+        legacy = session_manager.get(session_id)
+        skill = legacy.selected_skill if legacy and legacy.selected_skill else "Python"
+        sub_skill = legacy.selected_sub_skill if legacy else None
+        return await asyncio.to_thread(
+            session_service.ensure_session_exists,
+            session_id,
+            selected_skill=skill,
+            selected_sub_skill=sub_skill,
+        )
+
+    async def _run_graph_turn(
+        self,
+        session_id: str,
+        *,
+        candidate_utterance: str = "",
+        input_type: str = "VOICE",
+        current_action: Optional[str] = None,
+    ) -> str:
+        snap = await self._load_authoritative_snapshot(session_id)
+        if snap.is_terminal:
+            _sync_legacy_cache(snap)
+            return "This interview session has already closed and concluded. Thank you for your time."
+
+        turn_id = f"turn_{uuid.uuid4().hex[:10]}"
+        corr_id = f"corr_{uuid.uuid4().hex[:10]}"
+
+        # Reconcile any interrupted operation / stale checkpoint before executing turn
+        active_op = await asyncio.to_thread(session_service.get_active_operation, session_id)
+        rec_action = recovery_coordinator.reconcile_active_operation(snap, active_op)
+
+        config = {"configurable": {"thread_id": session_id}}
+        try:
+            cp_state = await self.graph.aget_state(config)
+            cp_values = cp_state.values if cp_state else None
+            if cp_values and not recovery_coordinator.validate_checkpoint(snap, cp_values):
+                self.cleanup_session_thread(session_id)
+        except Exception:
+            pass
+
+        state_input = recovery_coordinator.reconstruct_interview_state(
+            snap,
+            turn_id=turn_id,
+            correlation_id=corr_id,
+            candidate_utterance=candidate_utterance,
+            input_type=input_type,
+        )
+        if current_action:
+            state_input["current_action"] = current_action
+        elif rec_action.get("resume_node") == "question_delivery" and not candidate_utterance:
+            state_input["current_action"] = "question_delivery"
+
+        try:
+            result = await self.graph.ainvoke(state_input, config=config)
+            response = result.get("agent_response") or "Thank you. Let us proceed."
+        except Exception as exc:
+            logger.exception("LangGraph turn error in session %s: %s", session_id, exc)
+            response = "I did not quite catch that. Could you please repeat or elaborate on your answer?"
+
+        latest_snap = await session_service.aget_session_snapshot(session_id)
+        _sync_legacy_cache(latest_snap)
+        enforced = guardrails.enforce_output_length(response)
+
+        if latest_snap.is_terminal:
+            self.cleanup_session_thread(session_id)
+        return enforced
+
     async def start_interview(self, session_id: str) -> str:
-        """Phase 1: Initiates a new session and returns the spoken greeting through LangGraph."""
         async with self._get_session_lock(session_id):
-            session = session_manager.get_or_create(session_id)
-
-            # Prevent duplicate greeting only if questions have already started
-            if session.greeting_completed and session.last_agent_utterance and len(session.candidate_answers) > 0:
-                return session.last_agent_utterance
-
-            session.current_state = "GREETING"
-
-            initial_state: InterviewState = {
-                "session_id": session_id,
-                "current_state": "GREETING",
-                "selected_skill": session.selected_skill,
-                "primary_question_count": 0,
-                "max_primary_questions": session.max_primary_questions,
-                "follow_up_count_for_current_question": 0,
-                "max_follow_ups_per_question": session.max_follow_ups_per_question,
-                "presented_questions": [],
-                "candidate_answers": [],
-                "concepts_mentioned": [],
-                "unclear_or_missing_concepts": [],
-                "follow_up_history": [],
-                "is_paused": False,
-                "is_completed": False,
-                "stage_1_status": "NOT_STARTED",
-                "greeting_completed": False,
-                "off_topic_count": session.off_topic_count,
-                "warning_level": session.warning_level,
-                "readiness_status": "PENDING",
-                "session_status": "ACTIVE",
-            }
-
-            config = {"configurable": {"thread_id": session_id}}
-            try:
-                result = await self.graph.ainvoke(initial_state, config=config)
-                session.current_state = result.get("current_state", "AWAITING_CANDIDATE")
-                response = result.get("agent_response", "Hello! Welcome to your interview. I'm Vani, your AI interviewer. How are you doing today?")
-            except Exception as exc:
-                logger.exception("Error starting interview for session %s: %s", session_id, exc)
-                response = "Hello! Welcome to your interview. I'm Vani, your AI interviewer. How are you doing today?"
-                session.current_state = "AWAITING_CANDIDATE"
-
-            enforced = guardrails.enforce_output_length(response)
-            session.last_agent_utterance = enforced
-            session.greeting_completed = True
-            session.record_turn("VANI", enforced)
-            return enforced
+            return await self._run_graph_turn(session_id, candidate_utterance="", input_type="SYSTEM")
 
     async def handle_preparation_timeout(self, session_id: str) -> str:
-        """UC: Preparation timeout (20s) expires; prompt for readiness confirmation."""
         async with self._get_session_lock(session_id):
-            session = session_manager.get_or_create(session_id)
-            if session.is_terminated():
+            snap = await self._load_authoritative_snapshot(session_id)
+            if snap.is_terminal or snap.current_stage != "PREPARATION_WAIT":
                 return ""
-            if session.current_state == "PREPARATION_WAIT":
-                session.current_state = "READINESS_CONFIRMATION"
-                response = "Are you ready to proceed with your interview?"
-                session.last_agent_utterance = response
-                return response
-            return ""
+            response = "Are you ready to proceed with your interview?"
+            updated = await asyncio.to_thread(
+                session_service.update_stage_state,
+                session_id,
+                expected_version=snap.version,
+                current_stage="READINESS_CONFIRMATION",
+                last_agent_utterance=response,
+            )
+            _sync_legacy_cache(updated)
+            return response
 
     async def handle_confirmation_timeout(self, session_id: str) -> str:
-        """UC: Confirmation timeout expires; politely terminate the session."""
         async with self._get_session_lock(session_id):
-            session = session_manager.get_or_create(session_id)
-            if session.is_terminated():
+            snap = await self._load_authoritative_snapshot(session_id)
+            if snap.is_terminal:
                 return ""
-            session.terminate_session("CONFIRMATION_TIMEOUT")
             response = "That's alright. We'll close this session for now. You can take some time and try again later."
-            session.last_agent_utterance = response
+            updated = await session_service.afinalize_session(
+                session_id,
+                expected_version=snap.version,
+                terminal_outcome="TERMINATED_BY_GUARDRAIL",
+                termination_reason="CONFIRMATION_TIMEOUT",
+            )
+            _sync_legacy_cache(updated)
             self.cleanup_session_thread(session_id)
             return response
 
     async def handle_answer_timeout(self, session_id: str) -> str:
-        """Section 8 Answer Timeout: 30-second candidate answer window expires with no response."""
         async with self._get_session_lock(session_id):
-            session = session_manager.get_or_create(session_id)
-            if session.is_terminated():
-                return ""
-
-            # Race condition handling: if candidate speech capture is in progress or already received, do not timeout
-            if session.answer_capture_state in ["ANSWER_CAPTURE_IN_PROGRESS", "ANSWER_RECEIVED"]:
-                return ""
-
-            active_q_id = session.current_question_id or "unknown"
-            session.mark_timeout_unanswered(active_q_id)
-
-            timeout_msg = "I understand you weren't able to provide an answer within the allotted time. Let's move on to the next question."
-
-            state_input: InterviewState = {
-                "session_id": session_id,
-                "candidate_utterance": "",
-                "current_state": session.current_state,
-            }
-            next_step = await next_question_node(state_input)
-            response = guardrails.enforce_output_length(
-                f"{timeout_msg} {next_step.get('agent_response', '')}".strip()
+            return await self._run_graph_turn(
+                session_id,
+                candidate_utterance="",
+                input_type="TIMEOUT",
+                current_action="answer_timeout",
             )
-            session.last_agent_utterance = response
-            return response
 
     async def handle_candidate_utterance(self, session_id: str, utterance: str) -> str:
-        """Processes a spoken candidate turn purely through the authoritative LangGraph."""
         async with self._get_session_lock(session_id):
-            session = session_manager.get_or_create(session_id)
+            clean = (utterance or "").strip()
+            if not clean:
+                return await self._run_graph_turn(
+                    session_id,
+                    candidate_utterance="",
+                    input_type="VOICE",
+                    current_action="recovery",
+                )
+            return await self._run_graph_turn(
+                session_id,
+                candidate_utterance=clean,
+                input_type="VOICE",
+            )
 
-            # If already terminated or completed (outside CONCLUSION inquiry window), reject further candidate turns
-            if session.is_terminated() or (session.is_completed and session.current_state != "CONCLUSION"):
-                return "This interview session has already closed and concluded. Thank you for your time."
-
-            clean_input = (utterance or "").strip()
-            if not clean_input:
-                if session.current_state == "CONCLUSION":
-                    return session.last_agent_utterance or "Your interview has completed. Thank you for your time."
-                # Silence handling (UC28)
-                rec = await recovery_node({"session_id": session_id})
-                return rec.get("agent_response", "I didn't hear anything. Could you please answer?")
-
-            # G01: Prompt injection check (remain in current state and redirect safely)
-            is_safe, injection_msg = guardrails.check_prompt_injection(clean_input)
-            if not is_safe:
-                session.last_agent_utterance = injection_msg
-                return injection_msg
-
-            session.record_turn("CANDIDATE", clean_input)
-
-            state_input: InterviewState = {
-                "session_id": session_id,
-                "candidate_utterance": clean_input,
-                "current_state": session.current_state,
-                "selected_skill": session.selected_skill,
-                "current_question_id": session.current_question_id,
-                "current_question_text": session.current_question_text,
-                "current_question_topic": session.current_question_topic,
-                "current_expected_concepts": session.current_expected_concepts,
-                "primary_question_count": session.primary_question_count,
-                "max_primary_questions": session.max_primary_questions,
-                "follow_up_count_for_current_question": session.follow_up_count_for_current_question,
-                "max_follow_ups_per_question": session.max_follow_ups_per_question,
-                "presented_questions": session.presented_questions,
-                "candidate_answers": session.candidate_answers,
-                "concepts_mentioned": session.concepts_mentioned,
-                "unclear_or_missing_concepts": session.unclear_or_missing_concepts,
-                "follow_up_history": session.follow_up_history,
-                "is_paused": session.is_paused,
-                "is_completed": session.is_completed,
-                "revisit_queue": session.revisit_queue,
-                "skipped_question_ids": session.skipped_question_ids,
-                "revisited_question_ids": session.revisited_question_ids,
-                "q2_revisit_completed": session.q2_revisit_completed,
-                "q3_completed": session.q3_completed,
-                "question_visit_mode": session.question_visit_mode,
-                "stage_1_status": session.stage_1_status,
-                "greeting_completed": session.greeting_completed,
-                "off_topic_count": session.off_topic_count,
-                "warning_level": session.warning_level,
-                "readiness_status": session.readiness_status,
-                "wait_reason": session.wait_reason,
-                "wait_started_at": session.wait_started_at,
-                "readiness_confirmation_count": session.readiness_confirmation_count,
-                "clarification_count": session.clarification_count,
-                "session_status": session.session_status,
-                "termination_reason": session.termination_reason,
-                "stage_1_route": None,
-                "stage_2_route": None,
-                "ack_text": None,
-                "follow_up_text": None,
-            }
-
-            config = {"configurable": {"thread_id": session_id}}
-            try:
-                result = await self.graph.ainvoke(state_input, config=config)
-                session.current_state = result.get("current_state", session.current_state)
-                if "is_paused" in result:
-                    session.is_paused = bool(result["is_paused"])
-                if "is_completed" in result and result["is_completed"]:
-                    session.is_completed = True
-                response = result.get("agent_response", "Thank you. Let us proceed.")
-            except Exception as exc:
-                logger.exception("LangGraph turn error in session %s: %s", session_id, exc)
-                rec = await recovery_node({"session_id": session_id})
-                response = rec.get("agent_response", "I did not quite catch that. Could you please repeat or elaborate on your answer?")
-
-            enforced = guardrails.enforce_output_length(response)
-            session.last_agent_utterance = enforced
-            session.record_turn("VANI", enforced)
-            if session.is_terminated():
-                from vani.session.persistence import persist_session_evaluation
-                await asyncio.to_thread(persist_session_evaluation, session)
-                self.cleanup_session_thread(session_id)
-            return enforced
 
 interview_engine = InterviewEngine()

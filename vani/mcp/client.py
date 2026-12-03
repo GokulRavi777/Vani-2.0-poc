@@ -10,6 +10,7 @@ from vani.mcp.server import (
     select_interview_skill as _select_skill,
     get_next_question as _get_question,
     aget_next_question as _aget_question,
+    aget_planned_question as _aget_planned_question,
     aget_coding_question as _aget_coding_question,
     save_interview_response as _save_response,
 )
@@ -116,6 +117,22 @@ class MCPClient:
     @staticmethod
     async def aget_next_question(session_id: str, skill: Optional[str] = None, sub_skill: Optional[str] = None) -> Dict[str, Any]:
         return await _aget_question(session_id, skill, sub_skill=sub_skill)
+
+    @staticmethod
+    async def aget_planned_question(
+        session_id: str,
+        skill: Optional[str] = None,
+        sub_skill: Optional[str] = None,
+        allowed_flavors: Optional[List[Any]] = None,
+        is_final_coding_slot: bool = False,
+    ) -> Dict[str, Any]:
+        return await _aget_planned_question(
+            session_id,
+            skill=skill,
+            sub_skill=sub_skill,
+            allowed_flavors=allowed_flavors,
+            is_final_coding_slot=is_final_coding_slot,
+        )
 
     @staticmethod
     async def aget_coding_question(

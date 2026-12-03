@@ -65,3 +65,67 @@ export interface AssessmentResult {
   question_history: Record<string, any>;
   candidate_answers: any[];
 }
+
+export type QuestionFlavor =
+  | 'conceptual'
+  | 'mcq'
+  | 'msq'
+  | 'output_prediction'
+  | 'debugging'
+  | 'practical_coding'
+  | 'scenario_based';
+
+export type ResponseMode =
+  | 'voice'
+  | 'single_choice'
+  | 'multiple_choice'
+  | 'text_output'
+  | 'coding_submission';
+
+export interface ChoiceOption {
+  option_id: string;
+  text: string;
+}
+
+export interface QuestionContent {
+  flavor: QuestionFlavor;
+  prompt_text?: string;
+  spoken_prompt?: string;
+  options?: ChoiceOption[];
+  min_selections?: number;
+  max_selections?: number;
+  language?: string;
+  code_snippet?: string;
+  input_description?: string;
+  buggy_code?: string;
+  symptom_description?: string;
+  scenario_context?: string;
+  problem_title?: string;
+  problem_statement?: string;
+  function_name?: string;
+  starter_code?: string;
+  constraints?: string[];
+  sample_tests?: any[];
+  workspace_url?: string;
+  challenge_token?: string;
+  time_limit_seconds?: number;
+  memory_limit_mb?: number;
+}
+
+export interface CandidateQuestionPayload {
+  question_id: string;
+  session_id: string;
+  flavor: QuestionFlavor;
+  skill: string;
+  subskill?: string | null;
+  topic: string;
+  difficulty: string;
+  question_content: QuestionContent;
+  response_schema: {
+    mode: ResponseMode;
+    required_fields: string[];
+    allow_voice_fallback?: boolean;
+    instructions?: string | null;
+  };
+  assessment_objective: string;
+}

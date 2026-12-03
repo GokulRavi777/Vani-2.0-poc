@@ -91,3 +91,30 @@ class LLMDecision(BaseModel):
     needs_follow_up: bool = False
     needs_clarification: bool = False
     needs_elaboration: bool = False
+
+
+from vani.schemas.question_contracts import (  # noqa: E402, F401
+    CandidateQuestionPayload,
+    ChoiceOption,
+    CodingResponsePayload,
+    ConceptualContent,
+    DebuggingContent,
+    GeneratedQuestionRecord,
+    MCQContent,
+    MCQResponsePayload,
+    MSQContent,
+    MSQResponsePayload,
+    OutputPredictionContent,
+    OutputPredictionResponsePayload,
+    PracticalCodingContent,
+    QuestionContent,
+    QuestionFlavorEnum,
+    ResponseModeEnum,
+    ResponseSchema,
+    ScenarioBasedContent,
+    ScoringConfig,
+    ServerQuestionMetadata,
+    UnifiedAnswerSubmission,
+    UnifiedEvaluationResult,
+    VoiceResponsePayload,
+)

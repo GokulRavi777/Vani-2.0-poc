@@ -4,6 +4,9 @@ from typing import Dict, Any, Optional, List
 from vani.llm.model import model_service
 from vani.llm.prompt_builder import prompt_builder
 from vani.llm.prompts import SYSTEM_INTERVIEWER_INSTRUCTION
+from vani.llm.question_planner import QuestionPlanDecision
+from vani.llm.flavor_strategies import FlavorQuestionValidator, STRATEGY_REGISTRY
+from vani.schemas.question_contracts import GeneratedQuestionRecord
 from vani.session.manager import SessionState
 from config.settings import settings
 
@@ -158,5 +161,85 @@ class DynamicQuestionGenerator:
             "target_concept": result.get("target_concept", ""),
             "question_type": follow_up_type,
         }
+
+    async def generate_question_by_plan(
+        self,
+        session: SessionState,
+        plan: QuestionPlanDecision,
+        *,
+        db_few_shot_prompt: str = "",
+        system_prompt: Optional[str] = None,
+        max_retries: int = 1,
+    ) -> GeneratedQuestionRecord:
+        """Generates and validates a structured question for the planned flavor with retry & fallback."""
+        skill = session.selected_skill or "Python"
+        subskill = session.selected_sub_skill
+        strategy = STRATEGY_REGISTRY.get(plan.selected_flavor) or STRATEGY_REGISTRY["conceptual"]
+
+        prior_texts = [
+            q_info.get("question_text", q_id)
+            for q_id, q_info in session.question_state.items()
+        ] or session.presented_questions
+
+        prompt = strategy.build_generation_prompt(
+            plan=plan,
+            skill=skill,
+            subskill=subskill,
+            previously_asked=prior_texts,
+            concepts_explored=session.concepts_mentioned,
+            db_few_shot_prompt=db_few_shot_prompt,
+        )
+
+        last_reason = "No LLM attempt"
+        for attempt in range(max_retries + 1):
+            try:
+                raw = await model_service.invoke_json(
+                    prompt,
+                    system_prompt=system_prompt or SYSTEM_INTERVIEWER_INSTRUCTION,
+                )
+                if not isinstance(raw, dict) or raw.get("error"):
+                    last_reason = str(raw.get("error") if isinstance(raw, dict) else "Invalid JSON")
+                    continue
+
+                record = strategy.parse_generated_record(
+                    session_id=session.session_id,
+                    skill=skill,
+                    subskill=subskill,
+                    plan=plan,
+                    raw=raw,
+                )
+                is_valid, reason = FlavorQuestionValidator.validate(record, prior_texts)
+                if is_valid:
+                    return record
+                last_reason = reason
+                logger.warning(
+                    "Flavor '%s' generation failed validation (attempt %d/%d): %s",
+                    plan.selected_flavor,
+                    attempt + 1,
+                    max_retries + 1,
+                    reason,
+                )
+            except Exception as exc:
+                last_reason = str(exc)
+                logger.warning(
+                    "Flavor '%s' generation error (attempt %d/%d): %s",
+                    plan.selected_flavor,
+                    attempt + 1,
+                    max_retries + 1,
+                    exc,
+                )
+
+        logger.warning(
+            "Using deterministic fallback for flavor '%s' (%s).",
+            plan.selected_flavor,
+            last_reason,
+        )
+        return strategy.build_fallback_record(
+            session_id=session.session_id,
+            skill=skill,
+            subskill=subskill,
+            plan=plan,
+        )
+
 
 question_generator = DynamicQuestionGenerator()

@@ -4,11 +4,12 @@ import {
   Room, RoomEvent, Track, RemoteParticipant, RemoteTrackPublication, RemoteTrack, ConnectionState
 } from 'livekit-client';
 import { assessmentService } from '../services/api';
-import { StartSessionCredentials } from '../types';
+import { StartSessionCredentials, CandidateQuestionPayload } from '../types';
 import {
   PhoneOff, VolumeX, User, Sparkles, Clock
 } from 'lucide-react';
 import { SecureCodeEditor, CodingChallengePayload } from '../components/SecureCodeEditor';
+import { QuestionRenderer } from '../components/QuestionRenderer';
 
 interface TranscriptItem {
   id: string;
@@ -34,6 +35,7 @@ export const InterviewPage: React.FC = () => {
   const [transcriptLogs, setTranscriptLogs] = useState<TranscriptItem[]>([]);
   const [isEnding, setIsEnding] = useState<boolean>(false);
   const [codingChallenge, setCodingChallenge] = useState<{ questionId: string; payload: CodingChallengePayload } | null>(null);
+  const [activeQuestion, setActiveQuestion] = useState<CandidateQuestionPayload | null>(null);
 
   const audioContainerRef = useRef<HTMLDivElement>(null);
   const transcriptEndRef = useRef<HTMLDivElement>(null);
@@ -145,6 +147,16 @@ export const InterviewPage: React.FC = () => {
           };
           setTranscriptLogs((prev) => [...prev, newItem]);
         } else if (data.type === 'question_ui') {
+          if (data.is_completed) {
+            setActiveQuestion(null);
+            setCodingChallenge(null);
+            return;
+          }
+          if (data.question_payload) {
+            setActiveQuestion(data.question_payload);
+          } else {
+            setActiveQuestion(null);
+          }
           if (data.mode === 'coding' && data.payload) {
             setCodingChallenge((prev) =>
               prev?.questionId === data.question_id && prev?.payload?.workspace_url === data.payload?.workspace_url
@@ -313,6 +325,27 @@ export const InterviewPage: React.FC = () => {
     return () => window.removeEventListener('message', handleMessage);
   }, [codingChallenge, room]);
 
+  const handleStructuredSubmit = async (
+    questionId: string,
+    flavor: string,
+    candidateResponse: Record<string, any>
+  ) => {
+    if (!room) return;
+    const submissionId = `sub_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+    const payload = JSON.stringify({
+      type: 'submit_structured_answer',
+      submission_id: submissionId,
+      question_id: questionId,
+      flavor,
+      candidate_response: candidateResponse,
+    });
+    await room.localParticipant.publishData(
+      new TextEncoder().encode(payload),
+      { reliable: true }
+    );
+    setActiveQuestion(null);
+  };
+
   const handleStartAudio = async () => {
     if (room) {
       await room.startAudio();
@@ -403,8 +436,8 @@ export const InterviewPage: React.FC = () => {
 
       {/* Main Workspace: Left Stage + Right Transcript */}
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-        {/* Left: Speaker Visualizer OR Secured Coding Challenge */}
-        <main className="lg:col-span-7 min-h-0 flex flex-col justify-center items-center p-6 relative border-r border-slate-200 bg-white/40 overflow-hidden">
+        {/* Left: Speaker Visualizer OR QuestionRenderer / Secured Coding Challenge */}
+        <main className="lg:col-span-7 min-h-0 flex flex-col justify-center items-center p-6 relative border-r border-slate-200 bg-white/40 overflow-y-auto">
           {codingChallenge && sessionId ? (
             <div className="w-full h-full flex flex-col">
               {codingChallenge.payload.workspace_url ? (
@@ -439,6 +472,28 @@ export const InterviewPage: React.FC = () => {
                 />
               )}
             </div>
+          ) : activeQuestion && sessionId ? (
+            <QuestionRenderer
+              sessionId={sessionId}
+              question={activeQuestion}
+              onSubmitAnswer={handleStructuredSubmit}
+              onSubmitCoding={async (qId, code, sandboxResult, proctoringEvents) => {
+                if (room) {
+                  const payload = JSON.stringify({
+                    type: 'submit_coding_answer',
+                    question_id: qId,
+                    code,
+                    sandbox_result: sandboxResult,
+                    proctoring_events: proctoringEvents,
+                  });
+                  await room.localParticipant.publishData(
+                    new TextEncoder().encode(payload),
+                    { reliable: true }
+                  );
+                }
+                setActiveQuestion(null);
+              }}
+            />
           ) : (
             <div className="flex flex-col items-center max-w-sm w-full text-center">
               {/* Avatar Pulse Rings */}

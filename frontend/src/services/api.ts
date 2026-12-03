@@ -90,6 +90,21 @@ export const assessmentService = {
     });
     return res.data;
   },
+  submitAnswer: async (
+    sessionId: string,
+    questionId: string,
+    flavor: string,
+    candidateResponse: Record<string, any>,
+    submissionId?: string
+  ) => {
+    const res = await api.post(`/api/sessions/${sessionId}/submit-answer`, {
+      question_id: questionId,
+      flavor,
+      candidate_response: candidateResponse,
+      submission_id: submissionId,
+    });
+    return res.data;
+  },
 };
 
 export default api;

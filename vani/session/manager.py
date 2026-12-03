@@ -14,6 +14,12 @@ class SessionState:
     current_expected_concepts: List[str] = field(default_factory=list)
     current_question_mode: str = "voice"  # "voice" | "coding"
     current_coding_payload: Optional[Dict[str, Any]] = None
+    current_question_flavor: str = "conceptual"
+    current_question_payload: Optional[Dict[str, Any]] = None  # Candidate-safe payload only
+    question_records: Dict[str, Dict[str, Any]] = field(default_factory=dict)  # Server-only metadata by question_id
+    used_flavors: List[str] = field(default_factory=list)
+    submission_history: List[Dict[str, Any]] = field(default_factory=list)
+    processed_submission_ids: List[str] = field(default_factory=list)
     proctoring_events: List[Dict[str, Any]] = field(default_factory=list)
     
     # Strict Question Limits & Universal Countdown
@@ -210,7 +216,16 @@ class SessionState:
             return False
         return self.follow_up_count_for_current_question < self.max_follow_ups_per_question
 
-    def record_primary_question(self, question_id: str, question_text: str, topic: str = "", expected_concepts: Optional[List[str]] = None) -> None:
+    def record_primary_question(
+        self,
+        question_id: str,
+        question_text: str,
+        topic: str = "",
+        expected_concepts: Optional[List[str]] = None,
+        flavor: str = "conceptual",
+        candidate_payload: Optional[Dict[str, Any]] = None,
+        server_metadata: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """Records presentation of a new primary question and updates the universal countdown."""
         self.primary_question_count += 1
         self.remaining_questions = max(1, self.max_primary_questions - self.primary_question_count + 1)
@@ -218,6 +233,11 @@ class SessionState:
         self.current_question_text = question_text
         self.current_question_topic = topic
         self.current_expected_concepts = expected_concepts or []
+        self.current_question_flavor = flavor
+        self.current_question_payload = candidate_payload
+        self.used_flavors.append(flavor)
+        if server_metadata is not None:
+            self.question_records[question_id] = server_metadata
         self.presented_questions.append(question_id)
         # Reset follow-up counter for the new primary question
         self.follow_up_count_for_current_question = 0
@@ -228,6 +248,7 @@ class SessionState:
             self.question_state[question_id] = {
                 "question_id": question_id,
                 "question_text": question_text,
+                "flavor": flavor,
                 "topic": topic,
                 "expected_concepts": expected_concepts or [],
                 "status": "PENDING",

@@ -247,7 +247,10 @@ class VaniInterviewerLLMStream(llm.LLMStream):
                         ui_payload = json.dumps({
                             "type": "question_ui",
                             "mode": sess.current_question_mode,
+                            "flavor": sess.current_question_flavor,
                             "question_id": sess.current_question_id,
+                            "is_completed": sess.is_completed,
+                            "question_payload": sess.current_question_payload,
                             "payload": safe_coding_payload,
                         }).encode("utf-8")
                         await self.llm._room.local_participant.publish_data(ui_payload, reliable=True)
@@ -296,34 +299,16 @@ class VaniInterviewerLLMStream(llm.LLMStream):
     async def _safe_terminal_cleanup(self, room: Any, delay: float = 5.0) -> None:
         try:
             await asyncio.sleep(delay)
-            sess = session_manager.get(self.session_id)
-            if sess:
-                final_assessment = sess.finalize_assessment()
-                sess.mark_cleanup_completed()
+            from vani.session.service import session_service
 
-                # Sync to SQLite database for candidate portal results
-                try:
-                    import json
-                    from datetime import datetime
-                    from backend.app.database import SessionLocal
-                    from backend.app.models import InterviewSession
-
-                    with SessionLocal() as db:
-                        db_sess = db.query(InterviewSession).filter(InterviewSession.id == self.session_id).first()
-                        if db_sess:
-                            db_sess.session_status = sess.session_status
-                            db_sess.terminal_outcome = sess.terminal_outcome
-                            db_sess.termination_reason = sess.termination_reason
-                            if sess.completed_at:
-                                db_sess.completed_at = datetime.fromtimestamp(sess.completed_at)
-                                if sess.started_at:
-                                    db_sess.duration_seconds = round(sess.completed_at - sess.started_at, 2)
-                            if final_assessment:
-                                db_sess.assessment_summary_json = json.dumps(final_assessment)
-                            db.commit()
-                            logger.info(f"Persisted assessment outcome to SQLite for {self.session_id}")
-                except Exception as db_e:
-                    logger.warning(f"Could not persist session assessment to SQLite: {db_e}")
+            snap = await session_service.aget_session_snapshot(self.session_id)
+            if not snap.is_terminal:
+                await session_service.afinalize_session(
+                    self.session_id,
+                    expected_version=snap.version,
+                    terminal_outcome=snap.terminal_outcome or "COMPLETED",
+                    termination_reason=snap.termination_reason,
+                )
 
             logger.info(f"Executing safe room disconnect following interview conclusion for session {self.session_id}.")
             if room:

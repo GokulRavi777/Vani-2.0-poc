@@ -2,6 +2,7 @@
 FastAPI Application Entrypoint: Endpoints for Auth, Skills, Sessions, LiveKit Tokens & Results.
 """
 
+import asyncio
 import uuid
 import json
 import logging
@@ -15,13 +16,14 @@ from sqlalchemy.orm import Session
 
 from config.settings import settings
 from backend.app.database import engine, Base, get_db
+from backend.app.migrations import run_schema_migrations
 from backend.app.models import Candidate, InterviewSession
 from backend.app.schemas import (
     LoginRequest, LoginResponse, CandidateResponse,
     SkillsResponse, SkillItem, SubSkillItem, CreateSessionRequest,
     StartSessionResponse, SessionStatusResponse,
     CompleteSessionRequest, AssessmentResultResponse,
-    ExecuteCodeRequest, SubmitCodeRequest,
+    ExecuteCodeRequest, SubmitCodeRequest, SubmitAnswerRequest,
 )
 from vani.sandbox.runner import run_python_tests
 from backend.app.auth import (
@@ -37,8 +39,8 @@ from vani.session.manager import session_manager
 
 logger = logging.getLogger("vani.backend.main")
 
-# Initialize database schema
-Base.metadata.create_all(bind=engine)
+# Initialize and migrate database schema idempotently
+run_schema_migrations(engine)
 
 app = FastAPI(
     title="VANI 2.0 Candidate Portal API",
@@ -249,10 +251,8 @@ async def start_session(
         raise HTTPException(status_code=400, detail="Cannot start a closed or completed session.")
 
     already_dispatched = sess.session_status != "CREATED"
-    sess.session_status = "CONNECTING"
-    if not sess.started_at:
-        sess.started_at = datetime.utcnow()
-    db.commit()
+    from vani.session.service import session_service
+    snap = await asyncio.to_thread(session_service.start_session, sess.id)
 
     mother_skill, sub_skill = _split_skill_label(sess.selected_skill)
     agent_sess = session_manager.get_or_create(sess.room_name)
@@ -268,9 +268,16 @@ async def start_session(
         metadata=room_meta,
     )
 
-    # Dispatch VANI agent to room only on initial session creation
+    # Dispatch VANI agent to room only on initial session creation; compensate if dispatch fails
     if not already_dispatched:
-        await livekit_service.dispatch_agent(sess.room_name, metadata=room_meta)
+        try:
+            await livekit_service.dispatch_agent(sess.room_name, metadata=room_meta)
+        except Exception as disp_err:
+            await asyncio.to_thread(session_service.mark_session_dispatch_failed, sess.id, str(disp_err))
+            raise HTTPException(
+                status_code=502,
+                detail=f"Failed to dispatch interview agent: {disp_err}",
+            )
 
     return StartSessionResponse(
         session_id=sess.id,
@@ -278,7 +285,7 @@ async def start_session(
         livekit_url=settings.LIVEKIT_URL,
         token=token,
         skill=sess.selected_skill,
-        status=sess.session_status,
+        status=snap.session_status,
     )
 
 
@@ -338,6 +345,53 @@ def submit_candidate_code(
         "status": "success",
         "question_id": req.question_id,
         "sandbox_result": sandbox_result,
+    }
+
+
+@app.post("/api/sessions/{session_id}/submit-answer")
+async def submit_structured_answer(
+    session_id: str,
+    req: SubmitAnswerRequest,
+    candidate: Candidate = Depends(get_current_candidate),
+    db: Session = Depends(get_db),
+):
+    """Unified submission path for all non-coding flavors (MCQ, MSQ, Output Prediction, Voice)."""
+    from vani.llm.answer_evaluator import answer_evaluator
+    from vani.llm.question_planner import SUPPORTED_FLAVORS
+
+    sess = db.query(InterviewSession).filter(
+        InterviewSession.id == session_id,
+        InterviewSession.candidate_id == candidate.id,
+    ).first()
+    if not sess:
+        raise HTTPException(status_code=404, detail="Session not found")
+
+    flavor_norm = req.flavor.strip().lower()
+    if flavor_norm not in SUPPORTED_FLAVORS or flavor_norm == "practical_coding":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Unsupported or coding flavor '{req.flavor}' for /submit-answer.",
+        )
+
+    agent_sess = session_manager.get_or_create(sess.room_name)
+    submission = await answer_evaluator.submit_and_evaluate(
+        agent_sess,
+        question_id=req.question_id,
+        flavor=flavor_norm,  # type: ignore[arg-type]
+        candidate_response=req.candidate_response,
+        submission_id=req.submission_id,
+    )
+    if submission.validation_status == "INVALID":
+        raise HTTPException(status_code=422, detail=submission.validation_errors)
+
+    # Return candidate-safe summary only (no server_metadata / correct answers)
+    return {
+        "status": "success",
+        "submission_id": submission.submission_id,
+        "question_id": submission.question_id,
+        "flavor": submission.flavor,
+        "validation_status": submission.validation_status,
+        "submitted_at": submission.submitted_at,
     }
 
 
